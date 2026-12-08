@@ -11,8 +11,6 @@
 ## 1. Установка и вход в Cloudflare
 
 ```bash
-npm install
-npm install --save-dev wrangler
 npx wrangler login
 ```
 
