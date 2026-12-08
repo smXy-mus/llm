@@ -1565,16 +1565,20 @@ function findCorpusAnswer(prompt) {
   return score >= 0.2 ? best.slice(0, 1400) : '';
 }
 async function generateText(prompt, server = false) {
-  if (server && state.syncUrl && state.model) {
-    const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
-      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
-      body: JSON.stringify({ model: state.model.serialize(), seed: prompt, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
-    });
-    if (!res.ok) throw new Error('Сервер ответил HTTP ' + res.status);
-    const data = await res.json(); if (data.text || data.reply) return data.text || data.reply;
-  }
   const answer = findCorpusAnswer(prompt);
   if (answer) return answer;
+  if (server && state.syncUrl && state.model) {
+    try {
+      const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
+        body: JSON.stringify({ model: state.model.serialize(), seed: prompt, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
+      });
+      if (res.ok) {
+        const data = await res.json();
+        if (data.text || data.reply) return data.text || data.reply;
+      }
+    } catch (error) { console.warn('Серверная генерация недоступна, использую локальную модель:', error); }
+  }
   if (state.model) return state.model.generate(prompt, 220, Number($('#rngTemp')?.value || 0.8));
   return 'Пока нечего ответить. Добавь материал в корпус и обучи модель.';
 }
@@ -1638,8 +1642,7 @@ async function sendChat() {
   topic.messages.push({ role: 'assistant', content: '…' }); renderChat();
   try {
     let reply;
-    if ($('#chkServerChat').checked && state.syncUrl) {
-      const history = topic.messages.slice(-9, -1);
+    if ($('#chkServerChat').checked && state.syncUrl && state.model) {
       const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
         body: JSON.stringify({ model: state.model.serialize(), seed: prompt, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
