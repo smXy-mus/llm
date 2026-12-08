@@ -883,7 +883,7 @@
 
 // Короткие DOM-шорткаты и уведомления.
 const $ = (selector, root = document) => root.querySelector(selector);
-const $ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 let toastTimer = null;
 function toast(message) {
   const node = $('#toast');
