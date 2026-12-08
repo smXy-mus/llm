@@ -1093,7 +1093,7 @@ async function trainModel(trainer, text, options = {}, callback = () => {}) {
   const steps = clamp(Math.floor(options.steps || 1000), 1, 100000);
   const early = options.early !== false;
   const losses = [];
-  let best = Infinity, stale = 0, completed = 0;
+  let bestWindow = Infinity, staleWindows = 0, completed = 0;
   trainer.training.stop = false;
   state.training = trainer.training;
   for (let batch = 0; batch < steps; batch += 30) {
@@ -1104,15 +1104,18 @@ async function trainModel(trainer, text, options = {}, callback = () => {}) {
       const loss = trainer.trainStep(text);
       if (Number.isFinite(loss)) {
         losses.push(loss);
-        if (loss < best * 0.995) { best = loss; stale = 0; }
-        else stale++;
+
       }
       completed++;
     }
     const recent = losses.slice(-30);
     const average = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : NaN;
+    if (Number.isFinite(average)) {
+      if (average < bestWindow * 0.995) { bestWindow = average; staleWindows = 0; }
+      else staleWindows++;
+    }
     callback({ progress: completed / steps, step: completed, total: steps, loss: average });
-    if (early && stale >= 5 * 30) break;
+    if (early && staleWindows >= 5) break;
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   return { stopped: !!state.training.stop, steps: completed, loss: losses.length ? losses[losses.length - 1] : NaN };
