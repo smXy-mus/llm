@@ -1293,29 +1293,56 @@ async function getPixels(item) {
 // MIDI parser: поддерживает стандартные MIDI-файлы формата 0 и 1.
 function parseMidi(buffer) {
   const bytes = new Uint8Array(buffer); let p = 0;
-  const u8 = () => bytes[p++];
-  const u16 = () => { const v = (bytes[p] << 8) | bytes[p + 1]; p += 2; return v; };
-  const u32 = () => { const v = (bytes[p] * 0x1000000) + (bytes[p + 1] << 16) + (bytes[p + 2] << 8) + bytes[p + 3]; p += 4; return v; };
+  const u8 = () => { if (p >= bytes.length) throw new Error('Оборван MIDI-файл'); return bytes[p++]; };
+  const u16 = () => (u8() << 8) | u8();
+  const u32 = () => (u8() * 0x1000000) + (u8() << 16) + (u8() << 8) + u8();
   const str = n => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(u8()); return s; };
-  const vlq = () => { let v = 0, b; do { b = u8(); v = (v << 7) | (b & 127); } while (b & 128 && p < bytes.length); return v; };
+  const vlq = (limit = bytes.length) => {
+    let value = 0;
+    for (let i = 0; i < 4; i++) {
+      if (p >= limit) throw new Error('Оборван MIDI VLQ');
+      const byte = u8(); value = (value << 7) | (byte & 127);
+      if (!(byte & 128)) return value;
+    }
+    throw new Error('Некорректное VLQ: больше четырёх байт');
+  };
   if (str(4) !== 'MThd') throw new Error('Это не MIDI-файл');
   const headerLen = u32(), format = u16(), trackCount = u16(), division = u16();
+  if (headerLen < 6 || 8 + headerLen > bytes.length) throw new Error('Повреждён MIDI-заголовок');
+  if (division & 0x8000) throw new Error('SMPTE time division не поддерживается');
   p = 8 + headerLen;
   const tracks = [];
-  for (let t = 0; t < trackCount && p + 8 <= bytes.length; t++) {
-    if (str(4) !== 'MTrk') throw new Error('Повреждён MIDI-трек');
-    const end = p + u32(), events = []; let tick = 0, running = 0;
+  for (let t = 0; t < trackCount; t++) {
+    if (p + 8 > bytes.length || str(4) !== 'MTrk') throw new Error('Повреждён MIDI-трек');
+    const trackLength = u32(), end = p + trackLength, events = [];
+    if (end > bytes.length) throw new Error('Длина MIDI-трека выходит за границы файла');
+    let tick = 0, running = 0;
     while (p < end) {
-      tick += vlq();
+      tick += vlq(end);
+      if (p >= end) throw new Error('Оборвано MIDI-событие');
       let status = u8();
-      if (status < 128) { p--; status = running; } else if (status < 240) running = status;
+      if (status < 128) {
+        p--;
+        if (!running) throw new Error('Отсутствует running status');
+        status = running;
+      } else if (status < 240) running = status;
+      else if (status === 0xff || status === 0xf0 || status === 0xf7) running = 0;
       if (status === 0xff) {
-        const type = u8(), len = vlq(); p += len;
-        if (type === 0x2f) break;
-      } else if (status === 0xf0 || status === 0xf7) p += vlq();
-      else {
-        const kind = status & 0xf0, ch = status & 15, a = u8();
-        const b = (kind === 0xc0 || kind === 0xd0) ? 0 : u8();
+        if (p >= end) throw new Error('Оборвано meta-событие');
+        const type = u8(), len = vlq(end);
+        if (p + len > end) throw new Error('Meta-событие выходит за границы трека');
+        p += len;
+        if (type === 0x2f) { p = end; break; }
+      } else if (status === 0xf0 || status === 0xf7) {
+        const len = vlq(end);
+        if (p + len > end) throw new Error('SysEx выходит за границы трека');
+        p += len;
+      } else {
+        const kind = status & 0xf0, ch = status & 15;
+        if (status >= 0xf0) throw new Error('Неподдерживаемое системное MIDI-событие');
+        if (p >= end) throw new Error('Оборвано MIDI-событие канала');
+        const a = u8(), b = (kind === 0xc0 || kind === 0xd0) ? 0 : u8();
+        if (p > end) throw new Error('MIDI-событие выходит за границы трека');
         if (kind === 0x90 && b > 0) events.push({ tick, type: 'on', note: a, velocity: b, channel: ch });
         if (kind === 0x80 || (kind === 0x90 && b === 0)) events.push({ tick, type: 'off', note: a, velocity: b, channel: ch });
       }
@@ -1325,16 +1352,18 @@ function parseMidi(buffer) {
   const notes = [];
   for (let ti = 0; ti < tracks.length; ti++) {
     const active = new Map();
-    for (const e of tracks[ti]) {
-      const key = e.note + ':' + e.channel;
-      if (e.type === 'on') active.set(key, e);
+    for (const event of tracks[ti]) {
+      const key = event.note + ':' + event.channel;
+      if (event.type === 'on') active.set(key, event);
       else if (active.has(key)) {
-        const on = active.get(key); notes.push({ note: on.note, velocity: on.velocity,
-          start: on.tick, duration: Math.max(1, e.tick - on.tick), track: ti }); active.delete(key);
+        const on = active.get(key);
+        notes.push({ note: on.note, velocity: on.velocity, start: on.tick,
+          duration: Math.max(1, event.tick - on.tick), track: ti });
+        active.delete(key);
       }
     }
   }
-  return { format, ppq: division & 0x7fff, tracks, notes };
+  return { format, ppq: division, tracks, notes };
 }
 
 function writeMidi(tracks, ppq = 480) {
@@ -1358,16 +1387,22 @@ function writeMidi(tracks, ppq = 480) {
     const data = []; let last = 0;
     for (const e of ev) { let delta = e.tick - last, v = delta & 127, buf = []; while ((delta >>= 7) > 0) { v <<= 8; v |= (delta & 127) | 128; } while (true) { buf.push(v & 255); if (v & 128) v >>= 8; else break; } data.push(...buf, ...e.bytes); last = e.tick; }
     data.push(0, 0xff, 0x2f, 0);
-    pushStr('MTrk'); push32(data.length); out.push(...data);
+    pushStr('MTrk'); push32(data.length); for (const byte of data) out.push(byte);
   }
   return new Uint8Array(out);
 }
 
-async function playMidi(events, ppq = 480) {
+let midiAudioContext = null;
+let midiCloseTimer = null;
+async function playMidi(events, ppq = 480, bpm = 120) {
   const AudioCtx = window.AudioContext || window.webkitAudioContext;
   if (!AudioCtx) { toast('AudioContext не поддерживается'); return; }
-  const ctx = new AudioCtx(); await ctx.resume();
-  const tempo = 500000, start = ctx.currentTime + 0.08, active = new Map();
+  if (midiCloseTimer) clearTimeout(midiCloseTimer);
+  if (midiAudioContext && midiAudioContext.state !== 'closed') {
+    try { await midiAudioContext.close(); } catch (e) {}
+  }
+  const ctx = new AudioCtx(); midiAudioContext = ctx; await ctx.resume();
+  const tempo = 60000000 / clamp(Number(bpm) || 120, 40, 240), start = ctx.currentTime + 0.08;
   const sorted = [...events].sort((a, b) => a.start - b.start);
   for (const e of sorted) {
     const time = start + e.start * tempo / 1000000 / ppq;
@@ -1380,7 +1415,12 @@ async function playMidi(events, ppq = 480) {
     osc.stop(time + e.duration * tempo / 1000000 / ppq + 0.15);
   }
   const end = sorted.reduce((m, e) => Math.max(m, e.start + e.duration), 0);
-  setTimeout(() => ctx.close().catch(() => {}), end * tempo / 1000000 / ppq * 1000 + 500);
+  midiCloseTimer = setTimeout(async () => {
+    if (midiAudioContext === ctx) {
+      try { await ctx.close(); } catch (e) {}
+      midiAudioContext = null;
+    }
+  }, end * tempo / 1000000 / ppq * 1000 + 500);
 }
 
 </script>
