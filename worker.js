@@ -227,7 +227,7 @@ async function generate(request) {
 // Сохраняем снапшот в R2, а краткие метаданные — в KV.
 async function saveSnapshot(request, env) {
   const userId = userIdFrom(request);
-  if (!env.MODELS) throw new HttpError(503, "R2 Bucket MODELS не настроен");
+  if (!env.BUCKET) throw new HttpError(503, "R2 Bucket BUCKET не настроен");
 
   const body = await readJson(request);
   if (!body || typeof body !== "object" || Array.isArray(body) ||
@@ -242,7 +242,7 @@ async function saveSnapshot(request, env) {
   }
 
   const key = `users/${userId}/snapshot.json`;
-  await env.MODELS.put(key, serialized, {
+  await env.BUCKET.put(key, serialized, {
     httpMetadata: { contentType: "application/json; charset=utf-8" },
   });
 
@@ -260,10 +260,10 @@ async function saveSnapshot(request, env) {
 // Загружаем снапшот конкретного пользователя.
 async function loadSnapshot(request, env) {
   const userId = userIdFrom(request);
-  if (!env.MODELS) throw new HttpError(503, "R2 Bucket MODELS не настроен");
+  if (!env.BUCKET) throw new HttpError(503, "R2 Bucket BUCKET не настроен");
 
   const key = `users/${userId}/snapshot.json`;
-  const object = await env.MODELS.get(key);
+  const object = await env.BUCKET.get(key);
   if (!object) throw new HttpError(404, "Снапшот не найден");
 
   return new Response(object.body, {
