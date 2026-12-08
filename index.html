@@ -1487,7 +1487,10 @@ async function syncPull() {
     const res = await fetch(url.replace(/\/$/, '') + '/api/load', { headers: { 'X-User-Id': getUid() } });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
-    if (typeof data.corpus === 'string') state.corpus = [state.corpus, data.corpus].filter(Boolean).join('\n');
+    if (typeof data.corpus === 'string') {
+      const chunks = new Set([...state.corpus.split(/\n{2,}/), ...data.corpus.split(/\n{2,}/)].map(x => x.trim()).filter(Boolean));
+      state.corpus = [...chunks].join('\n\n');
+    }
     const byId = new Map([...(state.topics || []), ...(data.topics || [])].map(x => [x.id, x]));
     state.topics = [...byId.values()];
     const photos = new Map([...(state.photoMemory?.items || []), ...(data.photos || [])].map(x => [x.id, x]));
