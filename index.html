@@ -1643,12 +1643,17 @@ async function sendChat() {
   try {
     let reply;
     if ($('#chkServerChat').checked && state.syncUrl && state.model) {
-      const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
-        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
-        body: JSON.stringify({ model: state.model.serialize(), seed: prompt, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
-      });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const data = await res.json(); reply = data.text || data.reply || 'Сервер не вернул ответ';
+      try {
+        const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
+          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
+          body: JSON.stringify({ model: state.model.serialize(), seed: prompt, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
+        });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json(); reply = data.text || data.reply || 'Сервер не вернул ответ';
+      } catch (serverError) {
+        console.warn('Серверный чат недоступен, использую локальную модель:', serverError);
+        reply = await generateText(prompt, false);
+      }
     } else reply = await generateText(prompt, false);
     topic.messages[topic.messages.length - 1].content = reply;
     renderChat(); await saveTopics(); speak(reply);
