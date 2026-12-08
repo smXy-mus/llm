@@ -1815,7 +1815,11 @@ $$('.sub-tab').forEach(btn => btn.addEventListener('click', () => {
     $('#sub-mem').classList.toggle('hidden', mode !== 'mem');
     $('#sub-gen').classList.toggle('hidden', mode !== 'gen');
   }
-  if (btn.dataset.midiMode) state.midiTab = btn.dataset.midiMode;
+  if (btn.dataset.midiMode) {
+    state.midiTab = btn.dataset.midiMode;
+    const labels = { melody: 'Мелодия', chords: 'Аккорды', bass: 'Бас' };
+    setText('midiModelName', 'Mini MIDI · ' + (labels[state.midiTab] || state.midiTab));
+  }
 }));
 $('#btnMidiTrain')?.addEventListener('click', async () => {
   if (!state.midi?.notes?.length) return toast('Сначала загрузи MIDI-файл');
