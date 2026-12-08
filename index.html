@@ -1757,8 +1757,8 @@ $('.sub-tab').forEach(btn => btn.addEventListener('click', () => {
   parent.querySelectorAll('.sub-tab').forEach(x => x.classList.toggle('active', x === btn));
   if (btn.dataset.subtab) {
     const mode = btn.dataset.subtab;
-    $('#sub-mem').style.display = mode === 'mem' ? '' : 'none';
-    $('#sub-gen').style.display = mode === 'gen' ? '' : 'none';
+    $('#sub-mem').classList.toggle('hidden', mode !== 'mem');
+    $('#sub-gen').classList.toggle('hidden', mode !== 'gen');
   }
   if (btn.dataset.midiMode) state.midiTab = btn.dataset.midiMode;
 }));
