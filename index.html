@@ -877,7 +877,284 @@
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
   <!-- СКРИПТ 1: утилиты + IndexedDB + MiniTrainer -->
-  <script>/* СКРИПТ 1: утилиты + IndexedDB + MiniTrainer */</script>
+  <script>
+/* СКРИПТ 1: утилиты + IndexedDB + MiniTrainer */
+'use strict';
+
+// Короткие DOM-шорткаты и уведомления.
+const $ = (selector, root = document) => root.querySelector(selector);
+const $ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+let toastTimer = null;
+function toast(message) {
+  const node = $('#toast');
+  if (!node) return;
+  node.textContent = String(message);
+  node.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => node.classList.remove('show'), 2200);
+}
+
+// IndexedDB: одно хранилище ключ-значение.
+let dbPromise;
+function openDB() {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
+    const request = indexedDB.open('MiniAIDB', 3);
+    request.onupgradeneeded = () => {
+      const database = request.result;
+      if (!database.objectStoreNames.contains('kv')) database.createObjectStore('kv');
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Не удалось открыть IndexedDB'));
+    request.onblocked = () => reject(new Error('IndexedDB заблокирована другой вкладкой'));
+  });
+  return dbPromise;
+}
+async function dbGet(key) {
+  const database = await openDB();
+  return new Promise((resolve, reject) => {
+    const request = database.transaction('kv', 'readonly').objectStore('kv').get(key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error || new Error('Ошибка чтения IndexedDB'));
+  });
+}
+async function dbSet(key, value) {
+  const database = await openDB();
+  return new Promise((resolve, reject) => {
+    const transaction = database.transaction('kv', 'readwrite');
+    transaction.objectStore('kv').put(value, key);
+    transaction.oncomplete = () => resolve(true);
+    transaction.onerror = () => reject(transaction.error || new Error('Ошибка записи IndexedDB'));
+    transaction.onabort = () => reject(transaction.error || new Error('Запись IndexedDB отменена'));
+  });
+}
+
+// Математические утилиты.
+function clamp(value, min, max) {
+  return Math.max(min, Math.min(max, value));
+}
+function randn(rows, cols, scale = 0.08) {
+  const out = new Float32Array(rows * cols);
+  for (let i = 0; i < out.length; i += 2) {
+    const u = Math.max(Math.random(), 1e-8);
+    const v = Math.random();
+    const mag = Math.sqrt(-2 * Math.log(u)) * scale;
+    out[i] = mag * Math.cos(2 * Math.PI * v);
+    if (i + 1 < out.length) out[i + 1] = mag * Math.sin(2 * Math.PI * v);
+  }
+  return out;
+}
+function softmax(logits, temperature = 1) {
+  const t = Math.max(0.05, Number(temperature) || 1);
+  let max = -Infinity;
+  for (let i = 0; i < logits.length; i++) max = Math.max(max, logits[i] / t);
+  const out = new Float32Array(logits.length);
+  let sum = 0;
+  for (let i = 0; i < logits.length; i++) {
+    out[i] = Math.exp(logits[i] / t - max);
+    sum += out[i];
+  }
+  if (!Number.isFinite(sum) || sum <= 0) out.fill(1 / Math.max(1, out.length));
+  else for (let i = 0; i < out.length; i++) out[i] /= sum;
+  return out;
+}
+function sampleProbs(probabilities) {
+  let r = Math.random();
+  for (let i = 0; i < probabilities.length; i++) {
+    r -= probabilities[i];
+    if (r <= 0) return i;
+  }
+  return Math.max(0, probabilities.length - 1);
+}
+
+// Компактная символьная модель: Embedding → ReLU → Softmax.
+class MiniTrainer {
+  constructor(vocab, ctx = 8, emb = 16, hid = 64) {
+    this.vocab = Array.from(vocab);
+    if (!this.vocab.length || this.vocab.length > 256) throw new Error('Словарь должен содержать 1–256 символов');
+    this.C = clamp(Math.floor(ctx), 1, 64);
+    this.E = clamp(Math.floor(emb), 1, 256);
+    this.H = clamp(Math.floor(hid), 1, 512);
+    this.V = this.vocab.length;
+    this.index = new Map(this.vocab.map((ch, i) => [ch, i]));
+    this.Emb = randn(this.V, this.E);
+    this.W1 = randn(this.H, this.C * this.E, 1 / Math.sqrt(this.C * this.E));
+    this.b1 = new Float32Array(this.H);
+    this.W2 = randn(this.V, this.H, 1 / Math.sqrt(this.H));
+    this.b2 = new Float32Array(this.V);
+    this.learningRate = 0.025;
+    this.training = { stop: false };
+  }
+
+  _fwd(context, temperature = 1) {
+    const x = new Float32Array(this.C * this.E);
+    for (let c = 0; c < this.C; c++) {
+      const token = context[c] ?? 0;
+      const from = token * this.E;
+      for (let e = 0; e < this.E; e++) x[c * this.E + e] = this.Emb[from + e];
+    }
+    const hidden = new Float32Array(this.H);
+    for (let h = 0; h < this.H; h++) {
+      let sum = this.b1[h], offset = h * x.length;
+      for (let i = 0; i < x.length; i++) sum += this.W1[offset + i] * x[i];
+      hidden[h] = Math.max(0, sum);
+    }
+    const logits = new Float32Array(this.V);
+    for (let v = 0; v < this.V; v++) {
+      let sum = this.b2[v], offset = v * this.H;
+      for (let h = 0; h < this.H; h++) sum += this.W2[offset + h] * hidden[h];
+      logits[v] = sum;
+    }
+    return { x, hidden, logits, probs: softmax(logits, temperature) };
+  }
+
+  trainStep(text) {
+    const chars = Array.from(text);
+    if (chars.length <= this.C) return NaN;
+    const start = Math.floor(Math.random() * (chars.length - this.C));
+    const context = new Array(this.C);
+    for (let i = 0; i < this.C; i++) context[i] = this.index.get(chars[start + i]) ?? 0;
+    const target = this.index.get(chars[start + this.C]) ?? 0;
+    const cache = this._fwd(context);
+    const dLogits = new Float32Array(cache.probs);
+    const loss = -Math.log(Math.max(1e-8, dLogits[target]));
+    dLogits[target] -= 1;
+
+    const dHidden = new Float32Array(this.H);
+    for (let v = 0; v < this.V; v++) {
+      const offset = v * this.H;
+      for (let h = 0; h < this.H; h++) {
+        dHidden[h] += this.W2[offset + h] * dLogits[v];
+        this.W2[offset + h] -= this.learningRate * dLogits[v] * cache.hidden[h];
+      }
+      this.b2[v] -= this.learningRate * dLogits[v];
+    }
+    const dX = new Float32Array(cache.x.length);
+    for (let h = 0; h < this.H; h++) {
+      const grad = cache.hidden[h] > 0 ? dHidden[h] : 0;
+      const offset = h * cache.x.length;
+      for (let i = 0; i < cache.x.length; i++) {
+        dX[i] += this.W1[offset + i] * grad;
+        this.W1[offset + i] -= this.learningRate * grad * cache.x[i];
+      }
+      this.b1[h] -= this.learningRate * grad;
+    }
+    for (let c = 0; c < this.C; c++) {
+      const token = context[c], offset = token * this.E;
+      for (let e = 0; e < this.E; e++) this.Emb[offset + e] -= this.learningRate * dX[c * this.E + e];
+    }
+    return loss;
+  }
+
+  generate(seed = '', length = 200, temperature = 0.8) {
+    const chars = Array.from(String(seed));
+    const context = new Array(this.C).fill(0);
+    for (const ch of chars.slice(-this.C)) {
+      context.push(this.index.get(ch) ?? 0);
+      context.shift();
+    }
+    let output = '';
+    for (let i = 0; i < clamp(Math.floor(length), 1, 3000); i++) {
+      const next = sampleProbs(this._fwd(context, temperature).probs);
+      output += this.vocab[next];
+      context.push(next);
+      context.shift();
+    }
+    return String(seed) + output;
+  }
+
+  serialize() {
+    return {
+      vocab: this.vocab, C: this.C, E: this.E, H: this.H,
+      Emb: Array.from(this.Emb), W1: Array.from(this.W1),
+      b1: Array.from(this.b1), W2: Array.from(this.W2), b2: Array.from(this.b2)
+    };
+  }
+
+  static deserialize(data) {
+    const model = new MiniTrainer(data.vocab, data.C, data.E, data.H);
+    for (const key of ['Emb', 'W1', 'b1', 'W2', 'b2']) {
+      if (!Array.isArray(data[key]) || data[key].length !== model[key].length) {
+        throw new Error('Повреждён массив модели: ' + key);
+      }
+      model[key].set(data[key]);
+    }
+    return model;
+  }
+}
+
+// Словарь строится в порядке первого появления символов.
+function buildVocab(text) {
+  return Array.from(new Set(Array.from(String(text || '')))).join('');
+}
+
+// Обучение уступает управление браузеру каждые 30 шагов.
+async function trainModel(trainer, text, options = {}, callback = () => {}) {
+  const steps = clamp(Math.floor(options.steps || 1000), 1, 100000);
+  const early = options.early !== false;
+  const losses = [];
+  let best = Infinity, stale = 0, completed = 0;
+  trainer.training.stop = false;
+  state.training = trainer.training;
+  for (let batch = 0; batch < steps; batch += 30) {
+    if (state.training.stop) break;
+    const end = Math.min(steps, batch + 30);
+    for (let step = batch; step < end; step++) {
+      if (state.training.stop) break;
+      const loss = trainer.trainStep(text);
+      if (Number.isFinite(loss)) {
+        losses.push(loss);
+        if (loss < best * 0.995) { best = loss; stale = 0; }
+        else stale++;
+      }
+      completed++;
+    }
+    const recent = losses.slice(-30);
+    const average = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : NaN;
+    callback({ progress: completed / steps, step: completed, total: steps, loss: average });
+    if (early && stale >= 5 * 30) break;
+    await new Promise(resolve => setTimeout(resolve, 0));
+  }
+  return { stopped: !!state.training.stop, steps: completed, loss: losses.length ? losses[losses.length - 1] : NaN };
+}
+
+// Общее состояние приложения.
+const state = {
+  model: null, corpus: '', settings: {}, topics: [], currentTopic: 'default',
+  photoAE: null, photoMemory: null, midi: null, midiModels: {},
+  midiTab: 'melody', training: { stop: false }, syncUrl: ''
+};
+
+// Голосовой ввод и озвучивание ответа.
+function startVoice(callback) {
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SpeechRecognition) { toast('Голосовой ввод не поддерживается этим браузером'); return; }
+  try {
+    const recognition = new SpeechRecognition();
+    recognition.lang = 'ru-RU';
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    recognition.onresult = event => callback(event.results[0][0].transcript);
+    recognition.onerror = () => toast('Не удалось распознать речь');
+    recognition.start();
+  } catch (error) {
+    console.error(error);
+    toast('Не удалось запустить микрофон');
+  }
+}
+function speak(text) {
+  if (!('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(String(text));
+    utterance.lang = 'ru-RU';
+    window.speechSynthesis.speak(utterance);
+  } catch (error) {
+    console.warn('Озвучивание недоступно:', error);
+  }
+}
+
+</script>
 
   <!-- СКРИПТ 2: ImageAutoencoder + PhotoMemory + MIDI -->
   <script>/* СКРИПТ 2: ImageAutoencoder + PhotoMemory + MIDI */</script>
