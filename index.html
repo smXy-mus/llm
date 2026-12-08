@@ -1463,7 +1463,7 @@ function activateTab(name) {
   $$('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
   saveValue('activeTab', name);
 }
-$('.nav-btn').forEach(btn => btn.addEventListener('click', () => activateTab(btn.dataset.tab)));
+$$('.nav-btn').forEach(btn => btn.addEventListener('click', () => activateTab(btn.dataset.tab)));
 
 async function syncPush(silent = false) {
   const url = ($('#syncUrl')?.value || state.syncUrl || '').trim();
