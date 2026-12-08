@@ -1403,7 +1403,7 @@ async function fileToImage(file) {
   return { thumbnail: canvas.toDataURL('image/jpeg', 0.82), name: file.name || 'Фото' };
 }
 function setProgress(el, value) { if (el) el.style.width = clamp(value, 0, 100) + '%'; }
-function setText(id, value) { const el = $(id); if (el) el.textContent = value; }
+function setText(id, value) { const el = document.getElementById(id); if (el) el.textContent = value; }
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob), a = document.createElement('a');
   a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500);
@@ -1414,7 +1414,7 @@ function getUid() {
   return id;
 }
 function bindRange(id, labelId, suffix = '') {
-  const el = $(id), label = $(labelId); if (!el) return;
+  const el = document.getElementById(id), label = document.getElementById(labelId); if (!el) return;
   const update = () => { if (label) label.textContent = el.value + suffix; state.settings[id] = Number(el.value); };
   el.addEventListener('input', update); update();
 }
@@ -1433,7 +1433,7 @@ async function syncPush(silent = false) {
     const payload = { corpus: state.corpus, topics: state.topics,
       photos: state.photoMemory ? state.photoMemory.serialize() : [], model: state.model ? state.model.serialize() : null };
     const res = await fetch(url.replace(/\/$/, '') + '/api/save', { method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() }, body: JSON.stringify(payload) });
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() }, body: JSON.stringify({ snapshot: payload }) });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     setText('syncStatus', 'Синхронизация отправлена');
     if (!silent) toast('Данные отправлены в облако');
@@ -1477,8 +1477,9 @@ $('#btnWikiLearn')?.addEventListener('click', async () => {
   setText('wikiStatus', 'Ищу материал…');
   try {
     const endpoint = 'https://ru.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(topic);
-    let res = await fetch(endpoint);
-    if (!res.ok) res = await fetch('https://api.allorigins.win/raw?url=' + encodeURIComponent(endpoint));
+    let res;
+    try { res = await fetch(endpoint); } catch (networkError) { res = null; }
+    if (!res || !res.ok) res = await fetch('https://api.allorigins.win/raw?url=' + encodeURIComponent(endpoint));
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json(), text = [data.title, data.extract].filter(Boolean).join('\n\n');
     if (!text) throw new Error('Статья не найдена');
@@ -1493,7 +1494,7 @@ $('#btnTrain')?.addEventListener('click', async () => {
   if (text.length < 30) return toast('Для обучения нужно хотя бы 30 символов');
   state.corpus = text; const vocab = buildVocab(text);
   if (vocab.length < 2) return toast('В корпусе слишком мало разных символов');
-  const opts = { ctx: Number($('#rngCtx').value), emb: Number($('#rngEmb').value), hid: Number($('#rngHid').value), steps: Number($('#rngSteps').value), temp: Number($('#rngTemp').value) };
+  const opts = { ctx: Number($('#rngCtx').value), emb: Number($('#rngEmb').value), hid: Number($('#rngHid').value), steps: Number($('#rngSteps').value), temp: Number($('#rngTemp').value), early: $('#chkEarly').checked };
   state.model = new MiniTrainer(vocab, opts.ctx, opts.emb, opts.hid);
   state.training.stop = false; $('#btnTrain').disabled = true; $('#btnStop').disabled = false;
   setText('trainStatus', 'Обучение…'); setProgress($('#trainProg'), 0);
@@ -1523,10 +1524,10 @@ function findCorpusAnswer(prompt) {
   return score >= 0.2 ? best.slice(0, 1400) : '';
 }
 async function generateText(prompt, server = false) {
-  if (server && state.syncUrl) {
+  if (server && state.syncUrl && state.model) {
     const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
-      body: JSON.stringify({ prompt, corpus: state.corpus })
+      body: JSON.stringify({ model: state.model.serialize(), seed: prompt, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
     });
     if (!res.ok) throw new Error('Сервер ответил HTTP ' + res.status);
     const data = await res.json(); if (data.text || data.reply) return data.text || data.reply;
@@ -1578,7 +1579,7 @@ function renderChat() {
   root.innerHTML = ''; const topic = getTopic();
   if (!topic || !topic.messages.length) { root.innerHTML = '<div class="empty">Начни новый разговор</div>'; return; }
   for (const msg of topic.messages) {
-    const item = document.createElement('div'); item.className = 'chat-message ' + (msg.role === 'assistant' ? 'assistant' : 'user');
+    const item = document.createElement('div'); item.className = 'msg ' + (msg.role === 'assistant' ? 'assistant' : 'user');
     const body = document.createElement('span'); body.textContent = msg.content; item.appendChild(body);
     if (msg.role === 'assistant') {
       const audio = document.createElement('button'); audio.className = 'btn btn-sm btn-ghost'; audio.textContent = '🔊';
@@ -1600,7 +1601,7 @@ async function sendChat() {
       const history = topic.messages.slice(-9, -1);
       const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
-        body: JSON.stringify({ prompt, messages: history, corpus: state.corpus })
+        body: JSON.stringify({ model: state.model.serialize(), seed: prompt, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
       });
       if (!res.ok) throw new Error('HTTP ' + res.status);
       const data = await res.json(); reply = data.text || data.reply || 'Сервер не вернул ответ';
@@ -1718,12 +1719,14 @@ $('#btnHdGen')?.addEventListener('click', async () => {
       for (let j = 0; j < IMG_DIM; j++) pixels[j] += p[j] * w;
     }
     if (!total) throw new Error('Нет доступных пикселей');
-    const noise = Number($('#rngHdNoise').value) / 100;
+    const noise = clamp(Number($('#rngHdNoise').value), 0, 1);
     for (let j = 0; j < IMG_DIM; j++) pixels[j] = clamp(pixels[j] / total + (Math.random() - 0.5) * noise, 0, 1);
     if (state.photoAE && $('#chkCreative').checked) {
       const latent = state.photoAE.encode(pixels);
       for (let j = 0; j < latent.length; j++) latent[j] += (Math.random() - 0.5) * noise * 0.4;
-      pixels = state.photoAE.decode(latent);
+      const decoded = state.photoAE.decode(latent);
+      const mix = clamp(Number($('#rngHdMix').value), 0, 1);
+      for (let j = 0; j < IMG_DIM; j++) pixels[j] = clamp(pixels[j] * (1 - mix) + decoded[j] * mix, 0, 1);
     }
     const canvas = renderGeneratedPixels(pixels), display = $('#hdDisplay');
     display.innerHTML = ''; const img = document.createElement('img'); img.src = canvas.toDataURL('image/png'); img.alt = prompt; img.id = 'generatedPhoto'; display.appendChild(img);
@@ -1767,9 +1770,7 @@ $('#btnMidiTrain')?.addEventListener('click', async () => {
   const tabs = ['melody', 'chords', 'bass']; $('#btnMidiTrain').disabled = true;
   try {
     for (const tab of tabs) {
-      const seq = midiSequence(tab); if (seq.length < 8) continue;
-      const vocab = [...new Set(seq)].join(',');
-      const textSeq = seq.join(',');
+      const seq = midiSequence(tab); if (seq.length <= 16) continue;
       const midiVocab = [...new Set(seq)].map(n => String.fromCharCode(n)).join('');
       const model = new MiniTrainer(midiVocab, 16, 8, 64);
       const encodedSeq = seq.map(n => String.fromCharCode(n)).join('');
@@ -1792,11 +1793,14 @@ $('#btnMidiGen')?.addEventListener('click', async () => {
     const generated = model.generate(seedText, Number($('#rngMixLen').value) || 64, 0.8);
     const nums = Array.from(generated).map(ch => ch.charCodeAt(0)).filter(n => n >= 24 && n <= 108);
     const track = []; let tick = 0;
-    for (const note of nums) { track.push({ note: Math.round(note), start: tick, duration: ppq / 2, velocity: 82, channel: ti }); tick += ppq / 2; }
+    for (const note of nums) {
+      if (tab === 'chords' && Math.random() > clamp(Number($('#rngMixChordD').value), 0, 1)) continue;
+      track.push({ note: Math.round(note), start: tick, duration: ppq / 2, velocity: 82, channel: ti }); tick += ppq / 2;
+    }
     tracks.push(track);
   }
   if (!tracks.length) return toast('Сначала обучи MIDI-модели');
-  midiGenerated = tracks; await playMidi(tracks.reduce((a, b) => a.concat(b), []), ppq);
+  midiGenerated = tracks; await playMidi(tracks.reduce((a, b) => a.concat(b), []), ppq, Number($('#rngMixTemp').value) || 120);
   setText('midiStatus', 'Сгенерировано треков: ' + tracks.length);
 });
 $('#btnMidiExport')?.addEventListener('click', () => {
@@ -1819,11 +1823,11 @@ async function initApp() {
     const savedMidi = (await dbGet('midiModels')) || {};
     for (const [k, v] of Object.entries(savedMidi)) { try { state.midiModels[k] = MiniTrainer.deserialize(v); } catch (e) {} }
     $('#corpusInput').value = state.corpus; $('#syncUrl').value = state.syncUrl;
-    for (const [id, value] of Object.entries(state.settings)) if ($(id)) $(id).value = value;
+    for (const [id, value] of Object.entries(state.settings)) { const el = document.getElementById(id); if (el) el.value = value; }
     bindRange('rngCtx', 'lblCtx'); bindRange('rngEmb', 'lblEmb'); bindRange('rngHid', 'lblHid');
     bindRange('rngSteps', 'lblSteps'); bindRange('rngTemp', 'lblTemp');
     bindRange('rngAeHid', 'lblAeHid'); bindRange('rngAeSteps', 'lblAeSteps');
-    bindRange('rngHdNoise', 'lblHdNoise', '%'); bindRange('rngHdMix', 'lblHdMix', '%');
+    bindRange('rngHdNoise', 'lblHdNoise'); bindRange('rngHdMix', 'lblHdMix');
     bindRange('rngMixLen', 'lblMixLen'); bindRange('rngMixTemp', 'lblMixTemp'); bindRange('rngMixChordD', 'lblMixChordD'); bindRange('rngMixPpq', 'lblMixPpq');
     for (const el of $('input[type="range"]')) el.addEventListener('change', () => saveValue('settings', state.settings));
     renderMemList(); loadTopics();
