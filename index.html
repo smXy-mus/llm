@@ -1459,8 +1459,8 @@ function bindRange(id, labelId, suffix = '') {
   el.addEventListener('input', update); update();
 }
 function activateTab(name) {
-  $('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
-  $('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
+  $$('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  $$('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
   saveValue('activeTab', name);
 }
 $('.nav-btn').forEach(btn => btn.addEventListener('click', () => activateTab(btn.dataset.tab)));
@@ -1795,7 +1795,7 @@ function midiSequence(tab) {
   }).sort((a, b) => a.start - b.start);
   return notes.map(n => n.note);
 }
-$('.sub-tab').forEach(btn => btn.addEventListener('click', () => {
+$$('.sub-tab').forEach(btn => btn.addEventListener('click', () => {
   const parent = btn.parentElement;
   parent.querySelectorAll('.sub-tab').forEach(x => x.classList.toggle('active', x === btn));
   if (btn.dataset.subtab) {
@@ -1869,7 +1869,7 @@ async function initApp() {
     bindRange('rngAeHid', 'lblAeHid'); bindRange('rngAeSteps', 'lblAeSteps');
     bindRange('rngHdNoise', 'lblHdNoise'); bindRange('rngHdMix', 'lblHdMix');
     bindRange('rngMixLen', 'lblMixLen'); bindRange('rngMixTemp', 'lblMixTemp'); bindRange('rngMixChordD', 'lblMixChordD'); bindRange('rngMixPpq', 'lblMixPpq');
-    for (const el of $('input[type="range"]')) el.addEventListener('change', () => saveValue('settings', state.settings));
+    for (const el of $$('input[type="range"]')) el.addEventListener('change', () => saveValue('settings', state.settings));
     renderMemList(); loadTopics();
     const active = await dbGet('activeTab'); if (active) activateTab(active);
     setText('trainStatus', state.model ? 'Модель загружена' : 'Модель пока не обучена');
