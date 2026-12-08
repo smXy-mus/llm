@@ -1160,9 +1160,671 @@ function speak(text) {
 </script>
 
   <!-- СКРИПТ 2: ImageAutoencoder + PhotoMemory + MIDI -->
-  <script>/* СКРИПТ 2: ImageAutoencoder + PhotoMemory + MIDI */</script>
+  <script>
+// СКРИПТ 2: автоэнкодер изображений, фотопамять и MIDI.
+const IMG_DIM = 64 * 64 * 3;
+
+class ImageAutoencoder {
+  constructor(hidden = 96) {
+    this.input = IMG_DIM;
+    this.hidden = clamp(Number(hidden) || 96, 16, 512);
+    this.W1 = randn(this.hidden, this.input, 0.012);
+    this.b1 = new Float32Array(this.hidden);
+    this.W2 = randn(this.input, this.hidden, 0.012);
+    this.b2 = new Float32Array(this.input);
+    this.lr = 0.0008;
+  }
+  encode(pixels) {
+    const z = new Float32Array(this.hidden);
+    for (let h = 0; h < this.hidden; h++) {
+      let v = this.b1[h], off = h * this.input;
+      for (let i = 0; i < this.input; i++) v += this.W1[off + i] * pixels[i];
+      z[h] = Math.tanh(v);
+    }
+    return z;
+  }
+  decode(z) {
+    const out = new Float32Array(this.input);
+    for (let i = 0; i < this.input; i++) {
+      let v = this.b2[i], off = i * this.hidden;
+      for (let h = 0; h < this.hidden; h++) v += this.W2[off + h] * z[h];
+      out[i] = 1 / (1 + Math.exp(-clamp(v, -12, 12)));
+    }
+    return out;
+  }
+  trainStep(pixels) {
+    const z = this.encode(pixels), out = this.decode(z);
+    const dz = new Float32Array(this.hidden);
+    let loss = 0;
+    for (let i = 0; i < this.input; i++) {
+      const e = out[i] - pixels[i];
+      loss += e * e;
+      const d = 2 * e * out[i] * (1 - out[i]);
+      this.b2[i] -= this.lr * clamp(d, -1, 1);
+      const off = i * this.hidden;
+      for (let h = 0; h < this.hidden; h++) {
+        dz[h] += d * this.W2[off + h];
+        this.W2[off + h] -= this.lr * clamp(d * z[h], -1, 1);
+      }
+    }
+    for (let h = 0; h < this.hidden; h++) {
+      const d = clamp(dz[h] * (1 - z[h] * z[h]), -2, 2);
+      this.b1[h] -= this.lr * d;
+      const off = h * this.input;
+      for (let i = 0; i < this.input; i++)
+        this.W1[off + i] -= this.lr * clamp(d * pixels[i], -1, 1);
+    }
+    return loss / this.input;
+  }
+  serialize() {
+    return { hidden: this.hidden, W1: Array.from(this.W1), b1: Array.from(this.b1),
+      W2: Array.from(this.W2), b2: Array.from(this.b2) };
+  }
+  static deserialize(o) {
+    const m = new ImageAutoencoder(o.hidden);
+    if (!o || !o.W1 || o.W1.length !== m.W1.length) throw new Error('Повреждённая модель фото');
+    m.W1.set(o.W1); m.b1.set(o.b1); m.W2.set(o.W2); m.b2.set(o.b2);
+    return m;
+  }
+}
+
+class PhotoMemory {
+  constructor() { this.items = []; this.idf = new Map(); this.docs = []; }
+  _tok(text) {
+    return String(text || '').toLowerCase().replace(/ё/g, 'е')
+      .match(/[a-zа-я0-9]{2,}/g) || [];
+  }
+  _rebuild() {
+    this.docs = this.items.map(x => new Set(this._tok(x.desc + ' ' + x.name)));
+    const df = new Map();
+    for (const doc of this.docs) for (const t of doc) df.set(t, (df.get(t) || 0) + 1);
+    this.idf = new Map();
+    for (const [t, n] of df) this.idf.set(t, Math.log(1 + this.items.length / (1 + n)) + 1);
+  }
+  _vec(text) {
+    const counts = new Map();
+    for (const t of this._tok(text)) counts.set(t, (counts.get(t) || 0) + 1);
+    const v = new Map(); let norm = 0;
+    for (const [t, n] of counts) { const w = n * (this.idf.get(t) || 1); v.set(t, w); norm += w * w; }
+    norm = Math.sqrt(norm) || 1;
+    for (const [t, w] of v) v.set(t, w / norm);
+    return v;
+  }
+  add(item) {
+    const entry = { id: item.id || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now() + Math.random())),
+      name: item.name || 'Изображение', desc: item.desc || '', thumbnail: item.thumbnail || '',
+      pixels: item.pixels ? Array.from(item.pixels) : null, latent: item.latent ? Array.from(item.latent) : null,
+      created: Date.now() };
+    this.items.push(entry); this._rebuild(); return entry;
+  }
+  remove(id) { this.items = this.items.filter(x => x.id !== id); this._rebuild(); }
+  clear() { this.items = []; this._rebuild(); }
+  query(prompt, topK = 5) {
+    if (!this.docs.length) this._rebuild();
+    const q = this._vec(prompt);
+    return this.items.map((item, i) => {
+      const d = this.docs[i] || new Set(); let score = 0, norm = 0;
+      for (const t of d) { const w = this.idf.get(t) || 1; norm += w * w; if (q.has(t)) score += q.get(t) * w; }
+      return { item, score: score / (Math.sqrt(norm) || 1) };
+    }).sort((a, b) => b.score - a.score).slice(0, topK).map(x => x.item);
+  }
+  serialize() { return this.items; }
+  static deserialize(items) { const m = new PhotoMemory(); m.items = Array.isArray(items) ? items : []; m._rebuild(); return m; }
+}
+
+async function getPixels(item) {
+  if (item.pixels && item.pixels.length === IMG_DIM) return Float32Array.from(item.pixels);
+  if (!item.thumbnail) return null;
+  const img = new Image(); img.crossOrigin = 'anonymous';
+  img.src = item.thumbnail;
+  await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(img, 0, 0, 64, 64);
+  const data = ctx.getImageData(0, 0, 64, 64).data;
+  const pixels = new Float32Array(IMG_DIM);
+  for (let i = 0, j = 0; i < data.length; i += 4) {
+    pixels[j++] = data[i] / 255; pixels[j++] = data[i + 1] / 255; pixels[j++] = data[i + 2] / 255;
+  }
+  item.pixels = Array.from(pixels);
+  return pixels;
+}
+
+// MIDI parser: поддерживает стандартные MIDI-файлы формата 0 и 1.
+function parseMidi(buffer) {
+  const bytes = new Uint8Array(buffer); let p = 0;
+  const u8 = () => bytes[p++];
+  const u16 = () => { const v = (bytes[p] << 8) | bytes[p + 1]; p += 2; return v; };
+  const u32 = () => { const v = (bytes[p] * 0x1000000) + (bytes[p + 1] << 16) + (bytes[p + 2] << 8) + bytes[p + 3]; p += 4; return v; };
+  const str = n => { let s = ''; for (let i = 0; i < n; i++) s += String.fromCharCode(u8()); return s; };
+  const vlq = () => { let v = 0, b; do { b = u8(); v = (v << 7) | (b & 127); } while (b & 128 && p < bytes.length); return v; };
+  if (str(4) !== 'MThd') throw new Error('Это не MIDI-файл');
+  const headerLen = u32(), format = u16(), trackCount = u16(), division = u16();
+  p = 8 + headerLen;
+  const tracks = [];
+  for (let t = 0; t < trackCount && p + 8 <= bytes.length; t++) {
+    if (str(4) !== 'MTrk') throw new Error('Повреждён MIDI-трек');
+    const end = p + u32(), events = []; let tick = 0, running = 0;
+    while (p < end) {
+      tick += vlq();
+      let status = u8();
+      if (status < 128) { p--; status = running; } else if (status < 240) running = status;
+      if (status === 0xff) {
+        const type = u8(), len = vlq(); p += len;
+        if (type === 0x2f) break;
+      } else if (status === 0xf0 || status === 0xf7) p += vlq();
+      else {
+        const kind = status & 0xf0, ch = status & 15, a = u8();
+        const b = (kind === 0xc0 || kind === 0xd0) ? 0 : u8();
+        if (kind === 0x90 && b > 0) events.push({ tick, type: 'on', note: a, velocity: b, channel: ch });
+        if (kind === 0x80 || (kind === 0x90 && b === 0)) events.push({ tick, type: 'off', note: a, velocity: b, channel: ch });
+      }
+    }
+    p = end; tracks.push(events);
+  }
+  const notes = [];
+  for (let ti = 0; ti < tracks.length; ti++) {
+    const active = new Map();
+    for (const e of tracks[ti]) {
+      const key = e.note + ':' + e.channel;
+      if (e.type === 'on') active.set(key, e);
+      else if (active.has(key)) {
+        const on = active.get(key); notes.push({ note: on.note, velocity: on.velocity,
+          start: on.tick, duration: Math.max(1, e.tick - on.tick), track: ti }); active.delete(key);
+      }
+    }
+  }
+  return { format, ppq: division & 0x7fff, tracks, notes };
+}
+
+function writeMidi(tracks, ppq = 480) {
+  const out = [], push16 = n => { out.push((n >> 8) & 255, n & 255); },
+    push32 = n => { out.push((n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255); };
+  const pushStr = s => { for (const c of s) out.push(c.charCodeAt(0)); };
+  const vlq = value => {
+    let v = value & 127, bytes = [];
+    while ((value >>= 7) > 0) { v <<= 8; v |= ((value & 127) | 128); }
+    while (true) { bytes.push(v & 255); if (v & 128) v >>= 8; else break; }
+    for (const b of bytes) out.push(b);
+  };
+  pushStr('MThd'); push32(6); push16(tracks.length > 1 ? 1 : 0); push16(tracks.length); push16(ppq);
+  for (const track of tracks) {
+    const ev = [];
+    for (const n of track) {
+      ev.push({ tick: Math.max(0, n.start | 0), bytes: [0x90 | ((n.channel || 0) & 15), n.note & 127, clamp(n.velocity || 90, 1, 127)] });
+      ev.push({ tick: Math.max(0, (n.start + n.duration) | 0), bytes: [0x80 | ((n.channel || 0) & 15), n.note & 127, 0] });
+    }
+    ev.sort((a, b) => a.tick - b.tick);
+    const data = []; let last = 0;
+    for (const e of ev) { let delta = e.tick - last, v = delta & 127, buf = []; while ((delta >>= 7) > 0) { v <<= 8; v |= (delta & 127) | 128; } while (true) { buf.push(v & 255); if (v & 128) v >>= 8; else break; } data.push(...buf, ...e.bytes); last = e.tick; }
+    data.push(0, 0xff, 0x2f, 0);
+    pushStr('MTrk'); push32(data.length); out.push(...data);
+  }
+  return new Uint8Array(out);
+}
+
+async function playMidi(events, ppq = 480) {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) { toast('AudioContext не поддерживается'); return; }
+  const ctx = new AudioCtx(); await ctx.resume();
+  const tempo = 500000, start = ctx.currentTime + 0.08, active = new Map();
+  const sorted = [...events].sort((a, b) => a.start - b.start);
+  for (const e of sorted) {
+    const time = start + e.start * tempo / 1000000 / ppq;
+    const osc = ctx.createOscillator(), gain = ctx.createGain();
+    osc.type = 'triangle'; osc.frequency.value = 440 * Math.pow(2, (e.note - 69) / 12);
+    gain.gain.setValueAtTime(0.0001, time);
+    gain.gain.exponentialRampToValueAtTime(Math.max(0.02, (e.velocity || 85) / 127 * 0.16), time + 0.015);
+    gain.gain.setTargetAtTime(0.0001, time + e.duration * tempo / 1000000 / ppq, 0.025);
+    osc.connect(gain); gain.connect(ctx.destination); osc.start(time);
+    osc.stop(time + e.duration * tempo / 1000000 / ppq + 0.15);
+  }
+  const end = sorted.reduce((m, e) => Math.max(m, e.start + e.duration), 0);
+  setTimeout(() => ctx.close().catch(() => {}), end * tempo / 1000000 / ppq * 1000 + 500);
+}
+
+</script>
 
   <!-- СКРИПТ 3: UI-обработчики всех вкладок + init -->
-  <script>/* СКРИПТ 3: UI-обработчики всех вкладок + init */</script>
+  <script>
+// СКРИПТ 3: интерфейс, вкладки, синхронизация и запуск.
+let db = null;
+let midiGenerated = [];
+const saveValue = (key, value) => dbSet(key, value).catch(e => console.warn('Не удалось сохранить', key, e));
+const fileToDataURL = file => new Promise((resolve, reject) => {
+  const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(file);
+});
+async function fileToImage(file) {
+  const src = await fileToDataURL(file);
+  const img = new Image(); img.src = src;
+  await new Promise((resolve, reject) => { img.onload = resolve; img.onerror = reject; });
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext('2d'); ctx.drawImage(img, 0, 0, 256, 256);
+  return { thumbnail: canvas.toDataURL('image/jpeg', 0.82), name: file.name || 'Фото' };
+}
+function setProgress(el, value) { if (el) el.style.width = clamp(value, 0, 100) + '%'; }
+function setText(id, value) { const el = $(id); if (el) el.textContent = value; }
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob), a = document.createElement('a');
+  a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500);
+}
+function getUid() {
+  let id = localStorage.getItem('miniai_uid');
+  if (!id) { id = crypto.randomUUID ? crypto.randomUUID() : 'u-' + Date.now() + '-' + Math.random().toString(36).slice(2); localStorage.setItem('miniai_uid', id); }
+  return id;
+}
+function bindRange(id, labelId, suffix = '') {
+  const el = $(id), label = $(labelId); if (!el) return;
+  const update = () => { if (label) label.textContent = el.value + suffix; state.settings[id] = Number(el.value); };
+  el.addEventListener('input', update); update();
+}
+function activateTab(name) {
+  $('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  $('.tab-pane').forEach(p => p.classList.toggle('active', p.id === 'pane-' + name));
+  saveValue('activeTab', name);
+}
+$('.nav-btn').forEach(btn => btn.addEventListener('click', () => activateTab(btn.dataset.tab)));
+
+async function syncPush(silent = false) {
+  const url = ($('syncUrl')?.value || state.syncUrl || '').trim();
+  if (!url) { if (!silent) toast('Сначала укажи URL Worker'); return false; }
+  state.syncUrl = url; await saveValue('syncUrl', url);
+  try {
+    const payload = { corpus: state.corpus, topics: state.topics,
+      photos: state.photoMemory ? state.photoMemory.serialize() : [], model: state.model ? state.model.serialize() : null };
+    const res = await fetch(url.replace(/\/$/, '') + '/api/save', { method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() }, body: JSON.stringify(payload) });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    setText('syncStatus', 'Синхронизация отправлена');
+    if (!silent) toast('Данные отправлены в облако');
+    return true;
+  } catch (e) { setText('syncStatus', 'Ошибка: ' + e.message); if (!silent) toast('Не удалось синхронизировать'); return false; }
+}
+async function syncPull() {
+  const url = ($('syncUrl')?.value || state.syncUrl || '').trim();
+  if (!url) { toast('Сначала укажи URL Worker'); return; }
+  try {
+    const res = await fetch(url.replace(/\/$/, '') + '/api/load', { headers: { 'X-User-Id': getUid() } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    if (typeof data.corpus === 'string') state.corpus = [state.corpus, data.corpus].filter(Boolean).join('\n');
+    const byId = new Map([...(state.topics || []), ...(data.topics || [])].map(x => [x.id, x]));
+    state.topics = [...byId.values()];
+    const photos = new Map([...(state.photoMemory?.items || []), ...(data.photos || [])].map(x => [x.id, x]));
+    state.photoMemory = PhotoMemory.deserialize([...photos.values()]);
+    if (data.model) state.model = MiniTrainer.deserialize(data.model);
+    await Promise.all([saveValue('corpus', state.corpus), saveValue('topics', state.topics), saveValue('photoMemory', state.photoMemory.serialize()), saveValue('textModel', state.model?.serialize() || null)]);
+    $('corpusInput').value = state.corpus; renderTopics(); renderMemList();
+    setText('syncStatus', 'Загрузка завершена'); toast('Данные загружены');
+  } catch (e) { setText('syncStatus', 'Ошибка: ' + e.message); toast('Не удалось загрузить данные'); }
+}
+$('btnSyncPush')?.addEventListener('click', () => syncPush());
+$('btnSyncPull')?.addEventListener('click', syncPull);
+$('syncUrl')?.addEventListener('change', e => { state.syncUrl = e.target.value.trim(); saveValue('syncUrl', state.syncUrl); });
+
+$('btnSaveCorpus')?.addEventListener('click', async () => {
+  state.corpus = $('corpusInput').value; await saveValue('corpus', state.corpus); toast('Корпус сохранён');
+});
+$('btnLoadCorpus')?.addEventListener('click', async () => {
+  state.corpus = (await dbGet('corpus')) || ''; $('corpusInput').value = state.corpus; toast('Корпус загружен');
+});
+$('btnClearCorpus')?.addEventListener('click', async () => {
+  if (!confirm('Очистить весь текстовый корпус?')) return;
+  state.corpus = ''; $('corpusInput').value = ''; await saveValue('corpus', ''); toast('Корпус очищен');
+});
+$('btnWikiLearn')?.addEventListener('click', async () => {
+  const topic = $('wikiTopic').value.trim(); if (!topic) return toast('Введи тему');
+  setText('wikiStatus', 'Ищу материал…');
+  try {
+    const endpoint = 'https://ru.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(topic);
+    let res = await fetch(endpoint);
+    if (!res.ok) res = await fetch('https://api.allorigins.win/raw?url=' + encodeURIComponent(endpoint));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json(), text = [data.title, data.extract].filter(Boolean).join('\n\n');
+    if (!text) throw new Error('Статья не найдена');
+    state.corpus += (state.corpus ? '\n\n' : '') + text;
+    $('corpusInput').value = state.corpus; await saveValue('corpus', state.corpus);
+    setText('wikiStatus', 'Добавлено в корпус'); toast('Материал добавлен');
+  } catch (e) { setText('wikiStatus', 'Не удалось получить статью'); toast('Ошибка загрузки Википедии'); }
+});
+
+$('btnTrain')?.addEventListener('click', async () => {
+  const text = $('corpusInput').value.trim();
+  if (text.length < 30) return toast('Для обучения нужно хотя бы 30 символов');
+  state.corpus = text; const vocab = buildVocab(text);
+  if (vocab.length < 2) return toast('В корпусе слишком мало разных символов');
+  const opts = { ctx: Number($('rngCtx').value), emb: Number($('rngEmb').value), hid: Number($('rngHid').value), steps: Number($('rngSteps').value), temp: Number($('rngTemp').value) };
+  state.model = new MiniTrainer(vocab, opts);
+  state.training.stop = false; $('btnTrain').disabled = true; $('btnStop').disabled = false;
+  setText('trainStatus', 'Обучение…'); setProgress($('trainProg'), 0);
+  try {
+    const result = await trainModel(state.model, text, opts, info => {
+      setProgress($('trainProg'), info.progress); setText('trainLoss', Number(info.loss).toFixed(4));
+      setText('trainStatus', 'Шаг ' + info.step + ' / ' + opts.steps);
+    });
+    await saveValue('corpus', text); await saveValue('textModel', state.model.serialize());
+    setText('trainStatus', result.stopped ? 'Остановлено' : 'Обучение завершено');
+    toast('Модель сохранена');
+  } catch (e) { console.error(e); setText('trainStatus', 'Ошибка обучения'); toast('Ошибка обучения: ' + e.message); }
+  finally { $('btnTrain').disabled = false; $('btnStop').disabled = true; }
+});
+$('btnStop')?.addEventListener('click', () => { state.training.stop = true; setText('trainStatus', 'Останавливаю…'); });
+
+function findCorpusAnswer(prompt) {
+  const chunks = state.corpus.split(/\n{2,}/).filter(Boolean);
+  const terms = prompt.toLowerCase().match(/[а-яёa-z0-9]{3,}/g) || [];
+  let best = '', score = 0;
+  for (const chunk of chunks) {
+    const low = chunk.toLowerCase(); let n = 0;
+    for (const t of terms) if (low.includes(t)) n++;
+    const s = n / Math.max(1, terms.length);
+    if (s > score) { score = s; best = chunk; }
+  }
+  return score >= 0.2 ? best.slice(0, 1400) : '';
+}
+async function generateText(prompt, server = false) {
+  if (server && state.syncUrl) {
+    const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
+      body: JSON.stringify({ prompt, corpus: state.corpus })
+    });
+    if (!res.ok) throw new Error('Сервер ответил HTTP ' + res.status);
+    const data = await res.json(); if (data.text || data.reply) return data.text || data.reply;
+  }
+  const answer = findCorpusAnswer(prompt);
+  if (answer) return answer;
+  if (state.model) return state.model.generate(prompt, 220, Number($('rngTemp')?.value || 0.8));
+  return 'Пока нечего ответить. Добавь материал в корпус и обучи модель.';
+}
+$('btnGen')?.addEventListener('click', async () => {
+  const prompt = $('genPrompt').value.trim(); if (!prompt) return;
+  $('genOutput').textContent = 'Думаю…';
+  try { $('genOutput').textContent = await generateText(prompt, $('chkServerGen').checked); }
+  catch (e) { $('genOutput').textContent = 'Ошибка: ' + e.message; }
+});
+$('btnMicGen')?.addEventListener('click', () => startVoice(t => { $('genPrompt').value = t; $('btnGen').click(); }));
+$('btnExportModel')?.addEventListener('click', () => {
+  const data = { model: state.model?.serialize() || null, corpus: state.corpus, settings: state.settings };
+  downloadBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), 'mini-ai-model.json');
+});
+$('btnImportModel')?.addEventListener('click', () => $('fileImportModel').click());
+$('fileImportModel')?.addEventListener('change', async e => {
+  const file = e.target.files[0]; if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.model) state.model = MiniTrainer.deserialize(data.model);
+    if (typeof data.corpus === 'string') { state.corpus = data.corpus; $('corpusInput').value = data.corpus; }
+    await saveValue('textModel', state.model?.serialize() || null); await saveValue('corpus', state.corpus);
+    toast('Импорт завершён');
+  } catch (err) { toast('Файл модели повреждён'); }
+  e.target.value = '';
+});
+
+function loadTopics() {
+  if (!Array.isArray(state.topics) || !state.topics.length)
+    state.topics = [{ id: 'default', name: 'Основная', messages: [] }];
+  if (!state.topics.some(t => t.id === state.currentTopic)) state.currentTopic = state.topics[0].id;
+  renderTopics(); renderChat();
+}
+function getTopic() { return state.topics.find(t => t.id === state.currentTopic) || state.topics[0]; }
+function renderTopics() {
+  const select = $('topicSelect'); if (!select) return;
+  select.innerHTML = '';
+  for (const t of state.topics) { const o = document.createElement('option'); o.value = t.id; o.textContent = t.name; select.appendChild(o); }
+  select.value = state.currentTopic;
+}
+function renderChat() {
+  const root = $('chatMsgs'); if (!root) return;
+  root.innerHTML = ''; const topic = getTopic();
+  if (!topic || !topic.messages.length) { root.innerHTML = '<div class="empty">Начни новый разговор</div>'; return; }
+  for (const msg of topic.messages) {
+    const item = document.createElement('div'); item.className = 'chat-message ' + (msg.role === 'assistant' ? 'assistant' : 'user');
+    const body = document.createElement('span'); body.textContent = msg.content; item.appendChild(body);
+    if (msg.role === 'assistant') {
+      const audio = document.createElement('button'); audio.className = 'btn btn-sm btn-ghost'; audio.textContent = '🔊';
+      audio.addEventListener('click', () => speak(msg.content)); item.appendChild(audio);
+    }
+    root.appendChild(item);
+  }
+  root.scrollTop = root.scrollHeight;
+}
+async function saveTopics() { await saveValue('topics', state.topics); }
+async function sendChat() {
+  const input = $('chatInput'), prompt = input.value.trim(); if (!prompt) return;
+  const topic = getTopic(); if (!topic) return;
+  topic.messages.push({ role: 'user', content: prompt }); input.value = ''; renderChat(); await saveTopics();
+  topic.messages.push({ role: 'assistant', content: '…' }); renderChat();
+  try {
+    let reply;
+    if ($('chkServerChat').checked && state.syncUrl) {
+      const history = topic.messages.slice(-9, -1);
+      const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
+        body: JSON.stringify({ prompt, messages: history, corpus: state.corpus })
+      });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const data = await res.json(); reply = data.text || data.reply || 'Сервер не вернул ответ';
+    } else reply = await generateText(prompt, false);
+    topic.messages[topic.messages.length - 1].content = reply;
+    renderChat(); await saveTopics(); speak(reply);
+  } catch (e) {
+    topic.messages[topic.messages.length - 1].content = 'Ошибка: ' + e.message;
+    renderChat(); await saveTopics();
+  }
+}
+$('btnChatSend')?.addEventListener('click', sendChat);
+$('chatInput')?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
+$('btnChatMic')?.addEventListener('click', () => startVoice(t => { $('chatInput').value = t; sendChat(); }));
+$('topicSelect')?.addEventListener('change', e => { state.currentTopic = e.target.value; renderChat(); saveTopics(); });
+$('btnNewTopic')?.addEventListener('click', async () => {
+  const name = prompt('Название нового диалога:'); if (!name?.trim()) return;
+  const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
+  state.topics.push({ id, name: name.trim(), messages: [] }); state.currentTopic = id;
+  renderTopics(); renderChat(); await saveTopics();
+});
+$('btnDelTopic')?.addEventListener('click', async () => {
+  if (state.topics.length <= 1) return toast('Нельзя удалить последний диалог');
+  if (!confirm('Удалить текущий диалог?')) return;
+  state.topics = state.topics.filter(t => t.id !== state.currentTopic); state.currentTopic = state.topics[0].id;
+  renderTopics(); renderChat(); await saveTopics();
+});
+$('btnClearTopic')?.addEventListener('click', async () => {
+  const t = getTopic(); if (!t || !confirm('Очистить сообщения этого диалога?')) return;
+  t.messages = []; renderChat(); await saveTopics();
+});
+
+function renderMemList() {
+  const root = $('memList'); if (!root || !state.photoMemory) return;
+  root.innerHTML = '';
+  for (const item of state.photoMemory.items) {
+    const card = document.createElement('div'); card.className = 'memory-item';
+    if (item.thumbnail) { const img = document.createElement('img'); img.src = item.thumbnail; img.alt = item.name; card.appendChild(img); }
+    const label = document.createElement('span'); label.textContent = item.name + (item.desc ? ' — ' + item.desc : ''); card.appendChild(label);
+    const del = document.createElement('button'); del.className = 'btn btn-sm btn-ghost'; del.textContent = 'Удалить';
+    del.addEventListener('click', async () => { state.photoMemory.remove(item.id); await saveValue('photoMemory', state.photoMemory.serialize()); renderMemList(); setText('memCount', state.photoMemory.items.length); });
+    card.appendChild(del); root.appendChild(card);
+  }
+  setText('memCount', state.photoMemory.items.length);
+}
+$('btnMemAdd')?.addEventListener('click', async () => {
+  const files = Array.from($('memFiles').files || []); if (!files.length) return toast('Выбери изображения');
+  const desc = $('memDesc').value.trim();
+  try {
+    for (const file of files) {
+      if (!file.type.startsWith('image/')) continue;
+      const image = await fileToImage(file);
+      const item = state.photoMemory.add({ ...image, desc });
+      try { const pixels = await getPixels(item); if (pixels && state.photoAE) item.latent = Array.from(state.photoAE.encode(pixels)); } catch (e) { console.warn(e); }
+    }
+    await saveValue('photoMemory', state.photoMemory.serialize()); renderMemList(); $('memFiles').value = '';
+    toast('Фото добавлены в память'); if (state.syncUrl) syncPush(true);
+  } catch (e) { toast('Не удалось обработать фото'); }
+});
+$('btnMemClearAll')?.addEventListener('click', async () => {
+  if (!confirm('Удалить все фотографии из памяти?')) return;
+  state.photoMemory.clear(); await saveValue('photoMemory', []); renderMemList();
+});
+$('btnAeTrain')?.addEventListener('click', async () => {
+  const items = state.photoMemory.items, samples = [];
+  for (const item of items) { try { const p = await getPixels(item); if (p) samples.push(p); } catch (e) {} }
+  if (!samples.length) return toast('Добавь фотографии для обучения');
+  state.photoAE = new ImageAutoencoder(Number($('rngAeHid').value));
+  const steps = Number($('rngAeSteps').value);
+  $('btnAeTrain').disabled = true; setText('aeStatus', 'Обучение автоэнкодера…');
+  let loss = 0;
+  for (let i = 0; i < steps; i++) {
+    loss = state.photoAE.trainStep(samples[i % samples.length]);
+    if (i % 5 === 0) { setProgress($('aeProg'), (i + 1) / steps * 100); setText('aeLoss', loss.toFixed(5)); await new Promise(r => setTimeout(r, 0)); }
+  }
+  await saveValue('photoModel', state.photoAE.serialize());
+  for (const item of items) { try { const p = await getPixels(item); item.latent = Array.from(state.photoAE.encode(p)); } catch (e) {} }
+  await saveValue('photoMemory', state.photoMemory.serialize());
+  setText('aeStatus', 'Обучение завершено'); $('btnAeTrain').disabled = false; toast('Автоэнкодер сохранён');
+});
+
+function renderGeneratedPixels(pixels) {
+  const canvas = document.createElement('canvas'); canvas.width = canvas.height = 64;
+  const ctx = canvas.getContext('2d'), image = ctx.createImageData(64, 64);
+  let min = 1, max = 0;
+  for (let i = 0; i < IMG_DIM; i++) { min = Math.min(min, pixels[i]); max = Math.max(max, pixels[i]); }
+  const range = max - min || 1;
+  for (let i = 0, j = 0; i < IMG_DIM; i += 3) {
+    image.data[j++] = clamp((pixels[i] - min) / range * 255, 0, 255);
+    image.data[j++] = clamp((pixels[i + 1] - min) / range * 255, 0, 255);
+    image.data[j++] = clamp((pixels[i + 2] - min) / range * 255, 0, 255); image.data[j++] = 255;
+  }
+  ctx.putImageData(image, 0, 0);
+  const small = canvas, big = document.createElement('canvas'); big.width = big.height = 256;
+  const bctx = big.getContext('2d'); bctx.imageSmoothingEnabled = false; bctx.drawImage(small, 0, 0, 256, 256);
+  const src = bctx.getImageData(0, 0, 256, 256), d = src.data;
+  const copy = new Uint8ClampedArray(d);
+  for (let y = 1; y < 255; y++) for (let x = 1; x < 255; x++) for (let c = 0; c < 3; c++) {
+    const i = (y * 256 + x) * 4 + c;
+    d[i] = clamp(copy[i] * 5 - copy[i - 4] - copy[i + 4] - copy[i - 1024] - copy[i + 1024], 0, 255);
+  }
+  bctx.putImageData(src, 0, 0); return big;
+}
+$('btnHdGen')?.addEventListener('click', async () => {
+  const prompt = $('hdPrompt').value.trim(); if (!prompt) return toast('Опиши изображение');
+  const matches = state.photoMemory.query(prompt, 5);
+  if (!matches.length) return toast('Сначала добавь изображения в фотопамять');
+  setText('hdStatus', 'Создаю изображение…');
+  try {
+    const weights = softmax(matches.map((x, i) => 1 / (i + 1)), 0.7);
+    let pixels = new Float32Array(IMG_DIM), total = 0;
+    for (let i = 0; i < matches.length; i++) {
+      const p = await getPixels(matches[i]); if (!p) continue;
+      const w = weights[i]; total += w;
+      for (let j = 0; j < IMG_DIM; j++) pixels[j] += p[j] * w;
+    }
+    if (!total) throw new Error('Нет доступных пикселей');
+    const noise = Number($('rngHdNoise').value) / 100;
+    for (let j = 0; j < IMG_DIM; j++) pixels[j] = clamp(pixels[j] / total + (Math.random() - 0.5) * noise, 0, 1);
+    if (state.photoAE && $('chkCreative').checked) {
+      const latent = state.photoAE.encode(pixels);
+      for (let j = 0; j < latent.length; j++) latent[j] += (Math.random() - 0.5) * noise * 0.4;
+      pixels = state.photoAE.decode(latent);
+    }
+    const canvas = renderGeneratedPixels(pixels), display = $('hdDisplay');
+    display.innerHTML = ''; const img = document.createElement('img'); img.src = canvas.toDataURL('image/png'); img.alt = prompt; img.id = 'generatedPhoto'; display.appendChild(img);
+    setText('hdStatus', 'Готово'); if (state.syncUrl) syncPush(true);
+  } catch (e) { setText('hdStatus', 'Ошибка генерации'); toast(e.message); }
+});
+$('btnHdMic')?.addEventListener('click', () => startVoice(t => { $('hdPrompt').value = t; }));
+$('btnHdSave')?.addEventListener('click', () => {
+  const img = $('generatedPhoto'); if (!img) return toast('Сначала создай изображение');
+  fetch(img.src).then(r => r.blob()).then(blob => downloadBlob(blob, 'mini-ai-image.png')).catch(() => toast('Не удалось сохранить изображение'));
+});
+
+$('midiFile')?.addEventListener('change', async e => {
+  const file = e.target.files[0]; if (!file) return;
+  try {
+    state.midi = parseMidi(await file.arrayBuffer());
+    setText('midiStatus', 'Загружено нот: ' + state.midi.notes.length);
+    setText('midiNotes', state.midi.notes.slice(0, 120).map(n => n.note).join(', '));
+  } catch (err) { setText('midiStatus', 'Ошибка MIDI: ' + err.message); }
+});
+function midiSequence(tab) {
+  const notes = (state.midi?.notes || []).filter(n => {
+    if (tab === 'bass') return n.note >= 28 && n.note <= 55;
+    if (tab === 'chords') return n.note >= 48 && n.note <= 84;
+    return n.note >= 60 && n.note <= 96;
+  }).sort((a, b) => a.start - b.start);
+  return notes.map(n => n.note);
+}
+$('.sub-tab').forEach(btn => btn.addEventListener('click', () => {
+  const parent = btn.parentElement; parent.querySelectorAll('.sub-tab').forEach(x => x.classList.toggle('active', x === btn));
+  state.midiTab = btn.dataset.tab || btn.dataset.subtab || btn.textContent.toLowerCase();
+  $('.sub-pane').forEach(p => p.classList.toggle('active', p.dataset.subpane === state.midiTab));
+}));
+$('btnMidiTrain')?.addEventListener('click', async () => {
+  if (!state.midi?.notes?.length) return toast('Сначала загрузи MIDI-файл');
+  const tabs = ['melody', 'chords', 'bass']; $('btnMidiTrain').disabled = true;
+  try {
+    for (const tab of tabs) {
+      const seq = midiSequence(tab); if (seq.length < 8) continue;
+      const vocab = [...new Set(seq)].join(',');
+      const textSeq = seq.join(',');
+      const model = new MiniTrainer(vocab, { ctx: 16, emb: 8, hid: 64 });
+      await trainModel(model, textSeq, { steps: 1500, ctx: 16 }, info => {
+        setProgress($('midiProg'), info.progress); setText('midiLoss', Number(info.loss).toFixed(4));
+      });
+      state.midiModels[tab] = model;
+    }
+    await saveValue('midiModels', Object.fromEntries(Object.entries(state.midiModels).map(([k, v]) => [k, v.serialize()])));
+    setText('midiTrainStatus', 'Модели MIDI обучены'); toast('Обучение MIDI завершено');
+  } catch (e) { setText('midiTrainStatus', 'Ошибка: ' + e.message); }
+  finally { $('btnMidiTrain').disabled = false; }
+});
+$('btnMidiGen')?.addEventListener('click', async () => {
+  const tracks = [], ppq = Number($('rngMixPpq').value) || 480;
+  for (const [ti, tab] of ['melody', 'chords', 'bass'].entries()) {
+    const model = state.midiModels[tab], seed = midiSequence(tab).slice(0, 16);
+    if (!model || !seed.length) continue;
+    const generated = model.generate(seed.join(','), Number($('rngMixLen').value) || 64, Number($('rngMixTemp').value) || 0.8);
+    const nums = generated.split(',').map(Number).filter(n => Number.isFinite(n) && n >= 24 && n <= 108);
+    const track = []; let tick = 0;
+    for (const note of nums) { track.push({ note: Math.round(note), start: tick, duration: ppq / 2, velocity: 82, channel: ti }); tick += ppq / 2; }
+    tracks.push(track);
+  }
+  if (!tracks.length) return toast('Сначала обучи MIDI-модели');
+  midiGenerated = tracks; await playMidi(tracks.reduce((a, b) => a.concat(b), []), ppq);
+  setText('midiStatus', 'Сгенерировано треков: ' + tracks.length);
+});
+$('btnMidiExport')?.addEventListener('click', () => {
+  if (!midiGenerated.length) return toast('Сначала сгенерируй MIDI');
+  const bytes = writeMidi(midiGenerated, Number($('rngMixPpq').value) || 480);
+  downloadBlob(new Blob([bytes], { type: 'audio/midi' }), 'mini-ai-generated.mid');
+});
+
+async function initApp() {
+  try {
+    db = await openDB();
+    state.corpus = (await dbGet('corpus')) || '';
+    state.model = (await dbGet('textModel')) ? MiniTrainer.deserialize(await dbGet('textModel')) : null;
+    state.settings = (await dbGet('settings')) || {};
+    state.photoAE = (await dbGet('photoModel')) ? ImageAutoencoder.deserialize(await dbGet('photoModel')) : null;
+    state.photoMemory = PhotoMemory.deserialize((await dbGet('photoMemory')) || []);
+    state.syncUrl = (await dbGet('syncUrl')) || '';
+    state.topics = (await dbGet('topics')) || [];
+    state.midiModels = {};
+    const savedMidi = (await dbGet('midiModels')) || {};
+    for (const [k, v] of Object.entries(savedMidi)) { try { state.midiModels[k] = MiniTrainer.deserialize(v); } catch (e) {} }
+    $('corpusInput').value = state.corpus; $('syncUrl').value = state.syncUrl;
+    for (const [id, value] of Object.entries(state.settings)) if ($(id)) $(id).value = value;
+    bindRange('rngCtx', 'lblCtx'); bindRange('rngEmb', 'lblEmb'); bindRange('rngHid', 'lblHid');
+    bindRange('rngSteps', 'lblSteps'); bindRange('rngTemp', 'lblTemp');
+    bindRange('rngAeHid', 'lblAeHid'); bindRange('rngAeSteps', 'lblAeSteps');
+    bindRange('rngHdNoise', 'lblHdNoise', '%'); bindRange('rngHdMix', 'lblHdMix', '%');
+    bindRange('rngMixLen', 'lblMixLen'); bindRange('rngMixTemp', 'lblMixTemp'); bindRange('rngMixChordD', 'lblMixChordD'); bindRange('rngMixPpq', 'lblMixPpq');
+    for (const el of $('input[type="range"]')) el.addEventListener('change', () => saveValue('settings', state.settings));
+    renderMemList(); loadTopics();
+    const active = await dbGet('activeTab'); if (active) activateTab(active);
+    setText('trainStatus', state.model ? 'Модель загружена' : 'Модель пока не обучена');
+  } catch (e) { console.error(e); toast('Ошибка инициализации: ' + e.message); }
+}
+document.addEventListener('DOMContentLoaded', initApp);
+
+</script>
 </body>
 </html>
