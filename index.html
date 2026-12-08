@@ -983,6 +983,7 @@ class MiniTrainer {
     this.W2 = randn(this.V, this.H, 1 / Math.sqrt(this.H));
     this.b2 = new Float32Array(this.V);
     this.learningRate = 0.025;
+    this.temp = 0.8;
     this.training = { stop: false };
   }
 
@@ -1046,7 +1047,7 @@ class MiniTrainer {
     return loss;
   }
 
-  generate(seed = '', length = 200, temperature = 0.8) {
+  generate(seed = '', length = 200, temperature = this.temp) {
     const chars = Array.from(String(seed));
     const context = new Array(this.C).fill(0);
     for (const ch of chars.slice(-this.C)) {
@@ -1090,6 +1091,7 @@ function buildVocab(text) {
 
 // Обучение уступает управление браузеру каждые 30 шагов.
 async function trainModel(trainer, text, options = {}, callback = () => {}) {
+  if (Array.from(String(text || '')).length <= trainer.C) throw new Error('Текст должен быть длиннее контекста модели');
   const steps = clamp(Math.floor(options.steps || 1000), 1, 100000);
   const early = options.early !== false;
   const losses = [];
@@ -1102,10 +1104,8 @@ async function trainModel(trainer, text, options = {}, callback = () => {}) {
     for (let step = batch; step < end; step++) {
       if (state.training.stop) break;
       const loss = trainer.trainStep(text);
-      if (Number.isFinite(loss)) {
-        losses.push(loss);
-
-      }
+      if (!Number.isFinite(loss)) throw new Error('Обучение вернуло NaN или Infinity');
+      losses.push(loss);
       completed++;
     }
     const recent = losses.slice(-30);
@@ -1532,6 +1532,7 @@ $('#btnWikiLearn')?.addEventListener('click', async () => {
 $('#btnTrain')?.addEventListener('click', async () => {
   const text = $('#corpusInput').value.trim();
   if (text.length < 30) return toast('Для обучения нужно хотя бы 30 символов');
+  if (Array.from(text).length <= Number($('#rngCtx').value)) return toast('Текст должен быть длиннее выбранного контекста');
   state.corpus = text; const vocab = buildVocab(text);
   if (vocab.length < 2) return toast('В корпусе слишком мало разных символов');
   const opts = { ctx: Number($('#rngCtx').value), emb: Number($('#rngEmb').value), hid: Number($('#rngHid').value), steps: Number($('#rngSteps').value), temp: Number($('#rngTemp').value), early: $('#chkEarly').checked };
