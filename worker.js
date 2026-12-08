@@ -1,0 +1,313 @@
+// Mini AI — серверная часть Cloudflare Worker (ES2022).
+
+const MAX_BODY = 8 * 1024 * 1024;
+const MAX_OPS = 100_000_000;
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, X-User-Id",
+  "Access-Control-Max-Age": "86400",
+};
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+function json(data, status = 200) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      ...CORS,
+      "Content-Type": "application/json; charset=utf-8",
+    },
+  });
+}
+
+// Читаем JSON с ограничением размера, включая запросы без Content-Length.
+async function readJson(request) {
+  const declared = Number(request.headers.get("Content-Length") || 0);
+  if (declared > MAX_BODY) {
+    throw new HttpError(413, "Тело запроса больше 8 МБ");
+  }
+  if (!request.body) throw new HttpError(400, "Ожидалось JSON-тело");
+
+  const reader = request.body.getReader();
+  const chunks = [];
+  let size = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_BODY) {
+      await reader.cancel();
+      throw new HttpError(413, "Тело запроса больше 8 МБ");
+    }
+    chunks.push(value);
+  }
+
+  const bytes = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+
+  try {
+    return JSON.parse(new TextDecoder().decode(bytes));
+  } catch {
+    throw new HttpError(400, "Некорректный JSON");
+  }
+}
+
+// Проверяем идентификатор пользователя из заголовка.
+function userIdFrom(request) {
+  const id = request.headers.get("X-User-Id") || "";
+  if (id.length < 8 || id.length > 64 || !/^[a-z0-9-]+$/.test(id)) {
+    throw new HttpError(400, "Некорректный или отсутствующий X-User-Id");
+  }
+  return id;
+}
+
+function numberArray(value, expected, name) {
+  if (!Array.isArray(value) || value.length !== expected) {
+    throw new HttpError(400, `Неверный размер массива ${name}`);
+  }
+  for (const n of value) {
+    if (typeof n !== "number" || !Number.isFinite(n)) {
+      throw new HttpError(400, `Массив ${name} содержит нечисловые значения`);
+    }
+  }
+  return value;
+}
+
+// Проверяем архитектуру и размеры модели до вычислений.
+function validateModel(model) {
+  if (!model || typeof model !== "object" || Array.isArray(model)) {
+    throw new HttpError(400, "Поле model должно быть объектом");
+  }
+
+  const { vocab, C, E, H } = model;
+  if (
+    !Array.isArray(vocab) || vocab.length < 1 || vocab.length > 256 ||
+    vocab.some(ch => typeof ch !== "string" || Array.from(ch).length !== 1) ||
+    new Set(vocab).size !== vocab.length
+  ) {
+    throw new HttpError(400, "vocab должен содержать от 1 до 256 уникальных символов");
+  }
+
+  if (
+    !Number.isInteger(C) || C < 1 || C > 64 ||
+    !Number.isInteger(H) || H < 1 || H > 512 ||
+    !Number.isInteger(E) || E < 1 || E > 256
+  ) {
+    throw new HttpError(400, "Недопустимые размеры C, E или H");
+  }
+
+  const V = vocab.length;
+  const inputSize = C * E;
+
+  return {
+    vocab, V, C, E, H, inputSize,
+    Emb: numberArray(model.Emb, V * E, "Emb"),
+    W1: numberArray(model.W1, H * inputSize, "W1"),
+    b1: numberArray(model.b1, H, "b1"),
+    W2: numberArray(model.W2, V * H, "W2"),
+    b2: numberArray(model.b2, V, "b2"),
+  };
+}
+
+// Эмбеддинги → полносвязный слой с ReLU → выходной слой.
+function forward(m, context, temperature) {
+  const x = new Float64Array(m.inputSize);
+
+  for (let c = 0; c < m.C; c++) {
+    const tokenOffset = context[c] * m.E;
+    const inputOffset = c * m.E;
+    for (let e = 0; e < m.E; e++) {
+      x[inputOffset + e] = m.Emb[tokenOffset + e];
+    }
+  }
+
+  const hidden = new Float64Array(m.H);
+  for (let h = 0; h < m.H; h++) {
+    let sum = m.b1[h];
+    const offset = h * m.inputSize;
+    for (let i = 0; i < m.inputSize; i++) {
+      sum += m.W1[offset + i] * x[i];
+    }
+    hidden[h] = Math.max(0, sum);
+  }
+
+  const probabilities = new Float64Array(m.V);
+  let maxLogit = -Infinity;
+
+  for (let v = 0; v < m.V; v++) {
+    let sum = m.b2[v];
+    const offset = v * m.H;
+    for (let h = 0; h < m.H; h++) {
+      sum += m.W2[offset + h] * hidden[h];
+    }
+    probabilities[v] = sum / temperature;
+    maxLogit = Math.max(maxLogit, probabilities[v]);
+  }
+
+  // Стабильный softmax: вычитаем максимальный логит перед exp().
+  let total = 0;
+  for (let v = 0; v < m.V; v++) {
+    probabilities[v] = Math.exp(probabilities[v] - maxLogit);
+    total += probabilities[v];
+  }
+  if (!Number.isFinite(total) || total <= 0) {
+    throw new HttpError(422, "Не удалось вычислить вероятности");
+  }
+  for (let v = 0; v < m.V; v++) probabilities[v] /= total;
+  return probabilities;
+}
+
+// Выбираем символ пропорционально его вероятности.
+function sample(probabilities) {
+  let random = Math.random();
+  for (let i = 0; i < probabilities.length; i++) {
+    random -= probabilities[i];
+    if (random <= 0) return i;
+  }
+  return probabilities.length - 1;
+}
+
+async function generate(request) {
+  const body = await readJson(request);
+  const model = validateModel(body.model);
+
+  const len = body.len === undefined ? 100 : body.len;
+  const temperature = body.temp === undefined ? 1 : body.temp;
+  const seed = body.seed === undefined ? "" : body.seed;
+
+  if (!Number.isInteger(len) || len < 1 || len > 300) {
+    throw new HttpError(400, "len должен быть целым числом от 1 до 300");
+  }
+  if (
+    typeof temperature !== "number" || !Number.isFinite(temperature) ||
+    temperature < 0.05 || temperature > 5
+  ) {
+    throw new HttpError(400, "temp должен быть числом от 0.05 до 5");
+  }
+  if (typeof seed !== "string" || Array.from(seed).length > 4096) {
+    throw new HttpError(400, "seed должен быть строкой не длиннее 4096 символов");
+  }
+
+  // Не допускаем заведомо чрезмерное число операций в одном запросе.
+  const operations = len * model.H * (model.inputSize + model.V);
+  if (operations > MAX_OPS) {
+    throw new HttpError(413, "Слишком большая вычислительная нагрузка для одного запроса");
+  }
+
+  const tokenIndex = new Map(model.vocab.map((char, index) => [char, index]));
+  const context = new Array(model.C).fill(0);
+
+  for (const char of Array.from(seed).slice(-model.C)) {
+    context.push(tokenIndex.get(char) ?? 0);
+    context.shift();
+  }
+
+  let text = "";
+  for (let step = 0; step < len; step++) {
+    const nextToken = sample(forward(model, context, temperature));
+    text += model.vocab[nextToken];
+    context.push(nextToken);
+    context.shift();
+  }
+  return { text };
+}
+
+// Сохраняем снапшот в R2, а краткие метаданные — в KV.
+async function saveSnapshot(request, env) {
+  const userId = userIdFrom(request);
+  if (!env.MODELS) throw new HttpError(503, "R2 Bucket MODELS не настроен");
+
+  const body = await readJson(request);
+  if (!body || typeof body !== "object" || Array.isArray(body) ||
+      !Object.hasOwn(body, "snapshot")) {
+    throw new HttpError(400, "Отсутствует поле snapshot");
+  }
+
+  const serialized = JSON.stringify(body.snapshot);
+  const bytes = new TextEncoder().encode(serialized);
+  if (bytes.byteLength > MAX_BODY) {
+    throw new HttpError(413, "Снапшот больше 8 МБ");
+  }
+
+  const key = `users/${userId}/snapshot.json`;
+  await env.MODELS.put(key, serialized, {
+    httpMetadata: { contentType: "application/json; charset=utf-8" },
+  });
+
+  if (env.CONFIG) {
+    await env.CONFIG.put(`snapshot:${userId}`, JSON.stringify({
+      key,
+      size: bytes.byteLength,
+      updatedAt: Date.now(),
+    }));
+  }
+
+  return json({ ok: true, size: bytes.byteLength });
+}
+
+// Загружаем снапшот конкретного пользователя.
+async function loadSnapshot(request, env) {
+  const userId = userIdFrom(request);
+  if (!env.MODELS) throw new HttpError(503, "R2 Bucket MODELS не настроен");
+
+  const key = `users/${userId}/snapshot.json`;
+  const object = await env.MODELS.get(key);
+  if (!object) throw new HttpError(404, "Снапшот не найден");
+
+  return new Response(object.body, {
+    status: 200,
+    headers: {
+      ...CORS,
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+export default {
+  async fetch(request, env, ctx) {
+    try {
+      if (request.method === "OPTIONS") {
+        return new Response(null, { status: 204, headers: CORS });
+      }
+
+      const url = new URL(request.url);
+
+      if (url.pathname === "/api/health" && request.method === "GET") {
+        return json({ ok: true, ts: Date.now() });
+      }
+      if (url.pathname === "/api/generate" && request.method === "POST") {
+        return json(await generate(request));
+      }
+      if (url.pathname === "/api/save" && request.method === "POST") {
+        return await saveSnapshot(request, env);
+      }
+      if (url.pathname === "/api/load" && request.method === "GET") {
+        return await loadSnapshot(request, env);
+      }
+
+      if (url.pathname.startsWith("/api/")) {
+        throw new HttpError(404, "API endpoint не найден или метод не поддерживается");
+      }
+      throw new HttpError(404, "Маршрут не найден");
+    } catch (error) {
+      const status = error instanceof HttpError ? error.status : 500;
+      const message = error instanceof HttpError
+        ? error.message
+        : "Внутренняя ошибка сервера";
+      return json({ error: message }, status);
+    }
+  },
+};
