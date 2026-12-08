@@ -1011,7 +1011,7 @@ class MiniTrainer {
 
   trainStep(text) {
     const chars = Array.from(text);
-    if (chars.length <= this.C) return NaN;
+    if (chars.length <= this.C) throw new Error('Текст должен быть длиннее контекста модели');
     const start = Math.floor(Math.random() * (chars.length - this.C));
     const context = new Array(this.C);
     for (let i = 0; i < this.C; i++) context[i] = this.index.get(chars[start + i]) ?? 0;
