@@ -1326,7 +1326,7 @@ function parseMidi(buffer) {
         if (!running) throw new Error('Отсутствует running status');
         status = running;
       } else if (status < 240) running = status;
-      else if (status === 0xff || status === 0xf0 || status === 0xf7) running = 0;
+      else if (status === 0xf0 || status === 0xf7) running = 0;
       if (status === 0xff) {
         if (p >= end) throw new Error('Оборвано meta-событие');
         const type = u8(), len = vlq(end);
