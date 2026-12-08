@@ -5,7 +5,7 @@ compatibility_date = "2026-12-09"
 # Создать бакет:
 # npx wrangler r2 bucket create mini-ai-models
 [[r2_buckets]]
-binding = "MODELS"
+binding = "BUCKET"
 bucket_name = "mini-ai-models"
 
 # Создать KV namespace:
