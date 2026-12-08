@@ -1426,7 +1426,7 @@ function activateTab(name) {
 $('.nav-btn').forEach(btn => btn.addEventListener('click', () => activateTab(btn.dataset.tab)));
 
 async function syncPush(silent = false) {
-  const url = ($('syncUrl')?.value || state.syncUrl || '').trim();
+  const url = ($('#syncUrl')?.value || state.syncUrl || '').trim();
   if (!url) { if (!silent) toast('Сначала укажи URL Worker'); return false; }
   state.syncUrl = url; await saveValue('syncUrl', url);
   try {
@@ -1441,7 +1441,7 @@ async function syncPush(silent = false) {
   } catch (e) { setText('syncStatus', 'Ошибка: ' + e.message); if (!silent) toast('Не удалось синхронизировать'); return false; }
 }
 async function syncPull() {
-  const url = ($('syncUrl')?.value || state.syncUrl || '').trim();
+  const url = ($('#syncUrl')?.value || state.syncUrl || '').trim();
   if (!url) { toast('Сначала укажи URL Worker'); return; }
   try {
     const res = await fetch(url.replace(/\/$/, '') + '/api/load', { headers: { 'X-User-Id': getUid() } });
@@ -1454,26 +1454,26 @@ async function syncPull() {
     state.photoMemory = PhotoMemory.deserialize([...photos.values()]);
     if (data.model) state.model = MiniTrainer.deserialize(data.model);
     await Promise.all([saveValue('corpus', state.corpus), saveValue('topics', state.topics), saveValue('photoMemory', state.photoMemory.serialize()), saveValue('textModel', state.model?.serialize() || null)]);
-    $('corpusInput').value = state.corpus; renderTopics(); renderMemList();
+    $('#corpusInput').value = state.corpus; renderTopics(); renderMemList();
     setText('syncStatus', 'Загрузка завершена'); toast('Данные загружены');
   } catch (e) { setText('syncStatus', 'Ошибка: ' + e.message); toast('Не удалось загрузить данные'); }
 }
-$('btnSyncPush')?.addEventListener('click', () => syncPush());
-$('btnSyncPull')?.addEventListener('click', syncPull);
-$('syncUrl')?.addEventListener('change', e => { state.syncUrl = e.target.value.trim(); saveValue('syncUrl', state.syncUrl); });
+$('#btnSyncPush')?.addEventListener('click', () => syncPush());
+$('#btnSyncPull')?.addEventListener('click', syncPull);
+$('#syncUrl')?.addEventListener('change', e => { state.syncUrl = e.target.value.trim(); saveValue('syncUrl', state.syncUrl); });
 
-$('btnSaveCorpus')?.addEventListener('click', async () => {
-  state.corpus = $('corpusInput').value; await saveValue('corpus', state.corpus); toast('Корпус сохранён');
+$('#btnSaveCorpus')?.addEventListener('click', async () => {
+  state.corpus = $('#corpusInput').value; await saveValue('corpus', state.corpus); toast('Корпус сохранён');
 });
-$('btnLoadCorpus')?.addEventListener('click', async () => {
-  state.corpus = (await dbGet('corpus')) || ''; $('corpusInput').value = state.corpus; toast('Корпус загружен');
+$('#btnLoadCorpus')?.addEventListener('click', async () => {
+  state.corpus = (await dbGet('corpus')) || ''; $('#corpusInput').value = state.corpus; toast('Корпус загружен');
 });
-$('btnClearCorpus')?.addEventListener('click', async () => {
+$('#btnClearCorpus')?.addEventListener('click', async () => {
   if (!confirm('Очистить весь текстовый корпус?')) return;
-  state.corpus = ''; $('corpusInput').value = ''; await saveValue('corpus', ''); toast('Корпус очищен');
+  state.corpus = ''; $('#corpusInput').value = ''; await saveValue('corpus', ''); toast('Корпус очищен');
 });
-$('btnWikiLearn')?.addEventListener('click', async () => {
-  const topic = $('wikiTopic').value.trim(); if (!topic) return toast('Введи тему');
+$('#btnWikiLearn')?.addEventListener('click', async () => {
+  const topic = $('#wikiTopic').value.trim(); if (!topic) return toast('Введи тему');
   setText('wikiStatus', 'Ищу материал…');
   try {
     const endpoint = 'https://ru.wikipedia.org/api/rest_v1/page/summary/' + encodeURIComponent(topic);
@@ -1483,32 +1483,32 @@ $('btnWikiLearn')?.addEventListener('click', async () => {
     const data = await res.json(), text = [data.title, data.extract].filter(Boolean).join('\n\n');
     if (!text) throw new Error('Статья не найдена');
     state.corpus += (state.corpus ? '\n\n' : '') + text;
-    $('corpusInput').value = state.corpus; await saveValue('corpus', state.corpus);
+    $('#corpusInput').value = state.corpus; await saveValue('corpus', state.corpus);
     setText('wikiStatus', 'Добавлено в корпус'); toast('Материал добавлен');
   } catch (e) { setText('wikiStatus', 'Не удалось получить статью'); toast('Ошибка загрузки Википедии'); }
 });
 
-$('btnTrain')?.addEventListener('click', async () => {
-  const text = $('corpusInput').value.trim();
+$('#btnTrain')?.addEventListener('click', async () => {
+  const text = $('#corpusInput').value.trim();
   if (text.length < 30) return toast('Для обучения нужно хотя бы 30 символов');
   state.corpus = text; const vocab = buildVocab(text);
   if (vocab.length < 2) return toast('В корпусе слишком мало разных символов');
-  const opts = { ctx: Number($('rngCtx').value), emb: Number($('rngEmb').value), hid: Number($('rngHid').value), steps: Number($('rngSteps').value), temp: Number($('rngTemp').value) };
-  state.model = new MiniTrainer(vocab, opts);
-  state.training.stop = false; $('btnTrain').disabled = true; $('btnStop').disabled = false;
-  setText('trainStatus', 'Обучение…'); setProgress($('trainProg'), 0);
+  const opts = { ctx: Number($('#rngCtx').value), emb: Number($('#rngEmb').value), hid: Number($('#rngHid').value), steps: Number($('#rngSteps').value), temp: Number($('#rngTemp').value) };
+  state.model = new MiniTrainer(vocab, opts.ctx, opts.emb, opts.hid);
+  state.training.stop = false; $('#btnTrain').disabled = true; $('#btnStop').disabled = false;
+  setText('trainStatus', 'Обучение…'); setProgress($('#trainProg'), 0);
   try {
     const result = await trainModel(state.model, text, opts, info => {
-      setProgress($('trainProg'), info.progress); setText('trainLoss', Number(info.loss).toFixed(4));
+      setProgress($('#trainProg'), info.progress); setText('trainLoss', Number(info.loss).toFixed(4));
       setText('trainStatus', 'Шаг ' + info.step + ' / ' + opts.steps);
     });
     await saveValue('corpus', text); await saveValue('textModel', state.model.serialize());
     setText('trainStatus', result.stopped ? 'Остановлено' : 'Обучение завершено');
     toast('Модель сохранена');
   } catch (e) { console.error(e); setText('trainStatus', 'Ошибка обучения'); toast('Ошибка обучения: ' + e.message); }
-  finally { $('btnTrain').disabled = false; $('btnStop').disabled = true; }
+  finally { $('#btnTrain').disabled = false; $('#btnStop').disabled = true; }
 });
-$('btnStop')?.addEventListener('click', () => { state.training.stop = true; setText('trainStatus', 'Останавливаю…'); });
+$('#btnStop')?.addEventListener('click', () => { state.training.stop = true; setText('trainStatus', 'Останавливаю…'); });
 
 function findCorpusAnswer(prompt) {
   const chunks = state.corpus.split(/\n{2,}/).filter(Boolean);
@@ -1533,27 +1533,27 @@ async function generateText(prompt, server = false) {
   }
   const answer = findCorpusAnswer(prompt);
   if (answer) return answer;
-  if (state.model) return state.model.generate(prompt, 220, Number($('rngTemp')?.value || 0.8));
+  if (state.model) return state.model.generate(prompt, 220, Number($('#rngTemp')?.value || 0.8));
   return 'Пока нечего ответить. Добавь материал в корпус и обучи модель.';
 }
-$('btnGen')?.addEventListener('click', async () => {
-  const prompt = $('genPrompt').value.trim(); if (!prompt) return;
-  $('genOutput').textContent = 'Думаю…';
-  try { $('genOutput').textContent = await generateText(prompt, $('chkServerGen').checked); }
-  catch (e) { $('genOutput').textContent = 'Ошибка: ' + e.message; }
+$('#btnGen')?.addEventListener('click', async () => {
+  const prompt = $('#genPrompt').value.trim(); if (!prompt) return;
+  $('#genOutput').textContent = 'Думаю…';
+  try { $('#genOutput').textContent = await generateText(prompt, $('#chkServerGen').checked); }
+  catch (e) { $('#genOutput').textContent = 'Ошибка: ' + e.message; }
 });
-$('btnMicGen')?.addEventListener('click', () => startVoice(t => { $('genPrompt').value = t; $('btnGen').click(); }));
-$('btnExportModel')?.addEventListener('click', () => {
+$('#btnMicGen')?.addEventListener('click', () => startVoice(t => { $('#genPrompt').value = t; $('#btnGen').click(); }));
+$('#btnExportModel')?.addEventListener('click', () => {
   const data = { model: state.model?.serialize() || null, corpus: state.corpus, settings: state.settings };
   downloadBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), 'mini-ai-model.json');
 });
-$('btnImportModel')?.addEventListener('click', () => $('fileImportModel').click());
-$('fileImportModel')?.addEventListener('change', async e => {
+$('#btnImportModel')?.addEventListener('click', () => $('#fileImportModel').click());
+$('#fileImportModel')?.addEventListener('change', async e => {
   const file = e.target.files[0]; if (!file) return;
   try {
     const data = JSON.parse(await file.text());
     if (data.model) state.model = MiniTrainer.deserialize(data.model);
-    if (typeof data.corpus === 'string') { state.corpus = data.corpus; $('corpusInput').value = data.corpus; }
+    if (typeof data.corpus === 'string') { state.corpus = data.corpus; $('#corpusInput').value = data.corpus; }
     await saveValue('textModel', state.model?.serialize() || null); await saveValue('corpus', state.corpus);
     toast('Импорт завершён');
   } catch (err) { toast('Файл модели повреждён'); }
@@ -1568,13 +1568,13 @@ function loadTopics() {
 }
 function getTopic() { return state.topics.find(t => t.id === state.currentTopic) || state.topics[0]; }
 function renderTopics() {
-  const select = $('topicSelect'); if (!select) return;
+  const select = $('#topicSelect'); if (!select) return;
   select.innerHTML = '';
   for (const t of state.topics) { const o = document.createElement('option'); o.value = t.id; o.textContent = t.name; select.appendChild(o); }
   select.value = state.currentTopic;
 }
 function renderChat() {
-  const root = $('chatMsgs'); if (!root) return;
+  const root = $('#chatMsgs'); if (!root) return;
   root.innerHTML = ''; const topic = getTopic();
   if (!topic || !topic.messages.length) { root.innerHTML = '<div class="empty">Начни новый разговор</div>'; return; }
   for (const msg of topic.messages) {
@@ -1590,13 +1590,13 @@ function renderChat() {
 }
 async function saveTopics() { await saveValue('topics', state.topics); }
 async function sendChat() {
-  const input = $('chatInput'), prompt = input.value.trim(); if (!prompt) return;
+  const input = $('#chatInput'), prompt = input.value.trim(); if (!prompt) return;
   const topic = getTopic(); if (!topic) return;
   topic.messages.push({ role: 'user', content: prompt }); input.value = ''; renderChat(); await saveTopics();
   topic.messages.push({ role: 'assistant', content: '…' }); renderChat();
   try {
     let reply;
-    if ($('chkServerChat').checked && state.syncUrl) {
+    if ($('#chkServerChat').checked && state.syncUrl) {
       const history = topic.messages.slice(-9, -1);
       const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
@@ -1612,29 +1612,29 @@ async function sendChat() {
     renderChat(); await saveTopics();
   }
 }
-$('btnChatSend')?.addEventListener('click', sendChat);
-$('chatInput')?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
-$('btnChatMic')?.addEventListener('click', () => startVoice(t => { $('chatInput').value = t; sendChat(); }));
-$('topicSelect')?.addEventListener('change', e => { state.currentTopic = e.target.value; renderChat(); saveTopics(); });
-$('btnNewTopic')?.addEventListener('click', async () => {
+$('#btnChatSend')?.addEventListener('click', sendChat);
+$('#chatInput')?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
+$('#btnChatMic')?.addEventListener('click', () => startVoice(t => { $('#chatInput').value = t; sendChat(); }));
+$('#topicSelect')?.addEventListener('change', e => { state.currentTopic = e.target.value; renderChat(); saveTopics(); });
+$('#btnNewTopic')?.addEventListener('click', async () => {
   const name = prompt('Название нового диалога:'); if (!name?.trim()) return;
   const id = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
   state.topics.push({ id, name: name.trim(), messages: [] }); state.currentTopic = id;
   renderTopics(); renderChat(); await saveTopics();
 });
-$('btnDelTopic')?.addEventListener('click', async () => {
+$('#btnDelTopic')?.addEventListener('click', async () => {
   if (state.topics.length <= 1) return toast('Нельзя удалить последний диалог');
   if (!confirm('Удалить текущий диалог?')) return;
   state.topics = state.topics.filter(t => t.id !== state.currentTopic); state.currentTopic = state.topics[0].id;
   renderTopics(); renderChat(); await saveTopics();
 });
-$('btnClearTopic')?.addEventListener('click', async () => {
+$('#btnClearTopic')?.addEventListener('click', async () => {
   const t = getTopic(); if (!t || !confirm('Очистить сообщения этого диалога?')) return;
   t.messages = []; renderChat(); await saveTopics();
 });
 
 function renderMemList() {
-  const root = $('memList'); if (!root || !state.photoMemory) return;
+  const root = $('#memList'); if (!root || !state.photoMemory) return;
   root.innerHTML = '';
   for (const item of state.photoMemory.items) {
     const card = document.createElement('div'); card.className = 'memory-item';
@@ -1646,9 +1646,9 @@ function renderMemList() {
   }
   setText('memCount', state.photoMemory.items.length);
 }
-$('btnMemAdd')?.addEventListener('click', async () => {
-  const files = Array.from($('memFiles').files || []); if (!files.length) return toast('Выбери изображения');
-  const desc = $('memDesc').value.trim();
+$('#btnMemAdd')?.addEventListener('click', async () => {
+  const files = Array.from($('#memFiles').files || []); if (!files.length) return toast('Выбери изображения');
+  const desc = $('#memDesc').value.trim();
   try {
     for (const file of files) {
       if (!file.type.startsWith('image/')) continue;
@@ -1656,30 +1656,30 @@ $('btnMemAdd')?.addEventListener('click', async () => {
       const item = state.photoMemory.add({ ...image, desc });
       try { const pixels = await getPixels(item); if (pixels && state.photoAE) item.latent = Array.from(state.photoAE.encode(pixels)); } catch (e) { console.warn(e); }
     }
-    await saveValue('photoMemory', state.photoMemory.serialize()); renderMemList(); $('memFiles').value = '';
+    await saveValue('photoMemory', state.photoMemory.serialize()); renderMemList(); $('#memFiles').value = '';
     toast('Фото добавлены в память'); if (state.syncUrl) syncPush(true);
   } catch (e) { toast('Не удалось обработать фото'); }
 });
-$('btnMemClearAll')?.addEventListener('click', async () => {
+$('#btnMemClearAll')?.addEventListener('click', async () => {
   if (!confirm('Удалить все фотографии из памяти?')) return;
   state.photoMemory.clear(); await saveValue('photoMemory', []); renderMemList();
 });
-$('btnAeTrain')?.addEventListener('click', async () => {
+$('#btnAeTrain')?.addEventListener('click', async () => {
   const items = state.photoMemory.items, samples = [];
   for (const item of items) { try { const p = await getPixels(item); if (p) samples.push(p); } catch (e) {} }
   if (!samples.length) return toast('Добавь фотографии для обучения');
-  state.photoAE = new ImageAutoencoder(Number($('rngAeHid').value));
-  const steps = Number($('rngAeSteps').value);
-  $('btnAeTrain').disabled = true; setText('aeStatus', 'Обучение автоэнкодера…');
+  state.photoAE = new ImageAutoencoder(Number($('#rngAeHid').value));
+  const steps = Number($('#rngAeSteps').value);
+  $('#btnAeTrain').disabled = true; setText('aeStatus', 'Обучение автоэнкодера…');
   let loss = 0;
   for (let i = 0; i < steps; i++) {
     loss = state.photoAE.trainStep(samples[i % samples.length]);
-    if (i % 5 === 0) { setProgress($('aeProg'), (i + 1) / steps * 100); setText('aeLoss', loss.toFixed(5)); await new Promise(r => setTimeout(r, 0)); }
+    if (i % 5 === 0) { setProgress($('#aeProg'), (i + 1) / steps * 100); setText('aeLoss', loss.toFixed(5)); await new Promise(r => setTimeout(r, 0)); }
   }
   await saveValue('photoModel', state.photoAE.serialize());
   for (const item of items) { try { const p = await getPixels(item); item.latent = Array.from(state.photoAE.encode(p)); } catch (e) {} }
   await saveValue('photoMemory', state.photoMemory.serialize());
-  setText('aeStatus', 'Обучение завершено'); $('btnAeTrain').disabled = false; toast('Автоэнкодер сохранён');
+  setText('aeStatus', 'Обучение завершено'); $('#btnAeTrain').disabled = false; toast('Автоэнкодер сохранён');
 });
 
 function renderGeneratedPixels(pixels) {
@@ -1704,8 +1704,8 @@ function renderGeneratedPixels(pixels) {
   }
   bctx.putImageData(src, 0, 0); return big;
 }
-$('btnHdGen')?.addEventListener('click', async () => {
-  const prompt = $('hdPrompt').value.trim(); if (!prompt) return toast('Опиши изображение');
+$('#btnHdGen')?.addEventListener('click', async () => {
+  const prompt = $('#hdPrompt').value.trim(); if (!prompt) return toast('Опиши изображение');
   const matches = state.photoMemory.query(prompt, 5);
   if (!matches.length) return toast('Сначала добавь изображения в фотопамять');
   setText('hdStatus', 'Создаю изображение…');
@@ -1718,25 +1718,25 @@ $('btnHdGen')?.addEventListener('click', async () => {
       for (let j = 0; j < IMG_DIM; j++) pixels[j] += p[j] * w;
     }
     if (!total) throw new Error('Нет доступных пикселей');
-    const noise = Number($('rngHdNoise').value) / 100;
+    const noise = Number($('#rngHdNoise').value) / 100;
     for (let j = 0; j < IMG_DIM; j++) pixels[j] = clamp(pixels[j] / total + (Math.random() - 0.5) * noise, 0, 1);
-    if (state.photoAE && $('chkCreative').checked) {
+    if (state.photoAE && $('#chkCreative').checked) {
       const latent = state.photoAE.encode(pixels);
       for (let j = 0; j < latent.length; j++) latent[j] += (Math.random() - 0.5) * noise * 0.4;
       pixels = state.photoAE.decode(latent);
     }
-    const canvas = renderGeneratedPixels(pixels), display = $('hdDisplay');
+    const canvas = renderGeneratedPixels(pixels), display = $('#hdDisplay');
     display.innerHTML = ''; const img = document.createElement('img'); img.src = canvas.toDataURL('image/png'); img.alt = prompt; img.id = 'generatedPhoto'; display.appendChild(img);
     setText('hdStatus', 'Готово'); if (state.syncUrl) syncPush(true);
   } catch (e) { setText('hdStatus', 'Ошибка генерации'); toast(e.message); }
 });
-$('btnHdMic')?.addEventListener('click', () => startVoice(t => { $('hdPrompt').value = t; }));
-$('btnHdSave')?.addEventListener('click', () => {
-  const img = $('generatedPhoto'); if (!img) return toast('Сначала создай изображение');
+$('#btnHdMic')?.addEventListener('click', () => startVoice(t => { $('#hdPrompt').value = t; }));
+$('#btnHdSave')?.addEventListener('click', () => {
+  const img = $('#generatedPhoto'); if (!img) return toast('Сначала создай изображение');
   fetch(img.src).then(r => r.blob()).then(blob => downloadBlob(blob, 'mini-ai-image.png')).catch(() => toast('Не удалось сохранить изображение'));
 });
 
-$('midiFile')?.addEventListener('change', async e => {
+$('#midiFile')?.addEventListener('change', async e => {
   const file = e.target.files[0]; if (!file) return;
   try {
     state.midi = parseMidi(await file.arrayBuffer());
@@ -1753,36 +1753,44 @@ function midiSequence(tab) {
   return notes.map(n => n.note);
 }
 $('.sub-tab').forEach(btn => btn.addEventListener('click', () => {
-  const parent = btn.parentElement; parent.querySelectorAll('.sub-tab').forEach(x => x.classList.toggle('active', x === btn));
-  state.midiTab = btn.dataset.tab || btn.dataset.subtab || btn.textContent.toLowerCase();
-  $('.sub-pane').forEach(p => p.classList.toggle('active', p.dataset.subpane === state.midiTab));
+  const parent = btn.parentElement;
+  parent.querySelectorAll('.sub-tab').forEach(x => x.classList.toggle('active', x === btn));
+  if (btn.dataset.subtab) {
+    const mode = btn.dataset.subtab;
+    $('#sub-mem').style.display = mode === 'mem' ? '' : 'none';
+    $('#sub-gen').style.display = mode === 'gen' ? '' : 'none';
+  }
+  if (btn.dataset.midiMode) state.midiTab = btn.dataset.midiMode;
 }));
-$('btnMidiTrain')?.addEventListener('click', async () => {
+$('#btnMidiTrain')?.addEventListener('click', async () => {
   if (!state.midi?.notes?.length) return toast('Сначала загрузи MIDI-файл');
-  const tabs = ['melody', 'chords', 'bass']; $('btnMidiTrain').disabled = true;
+  const tabs = ['melody', 'chords', 'bass']; $('#btnMidiTrain').disabled = true;
   try {
     for (const tab of tabs) {
       const seq = midiSequence(tab); if (seq.length < 8) continue;
       const vocab = [...new Set(seq)].join(',');
       const textSeq = seq.join(',');
-      const model = new MiniTrainer(vocab, { ctx: 16, emb: 8, hid: 64 });
-      await trainModel(model, textSeq, { steps: 1500, ctx: 16 }, info => {
-        setProgress($('midiProg'), info.progress); setText('midiLoss', Number(info.loss).toFixed(4));
+      const midiVocab = [...new Set(seq)].map(n => String.fromCharCode(n)).join('');
+      const model = new MiniTrainer(midiVocab, 16, 8, 64);
+      const encodedSeq = seq.map(n => String.fromCharCode(n)).join('');
+      await trainModel(model, encodedSeq, { steps: 1500, ctx: 16 }, info => {
+        setProgress($('#midiProg'), info.progress); setText('midiLoss', Number(info.loss).toFixed(4));
       });
       state.midiModels[tab] = model;
     }
     await saveValue('midiModels', Object.fromEntries(Object.entries(state.midiModels).map(([k, v]) => [k, v.serialize()])));
     setText('midiTrainStatus', 'Модели MIDI обучены'); toast('Обучение MIDI завершено');
   } catch (e) { setText('midiTrainStatus', 'Ошибка: ' + e.message); }
-  finally { $('btnMidiTrain').disabled = false; }
+  finally { $('#btnMidiTrain').disabled = false; }
 });
-$('btnMidiGen')?.addEventListener('click', async () => {
-  const tracks = [], ppq = Number($('rngMixPpq').value) || 480;
+$('#btnMidiGen')?.addEventListener('click', async () => {
+  const tracks = [], ppq = Number($('#rngMixPpq').value) || 480;
   for (const [ti, tab] of ['melody', 'chords', 'bass'].entries()) {
     const model = state.midiModels[tab], seed = midiSequence(tab).slice(0, 16);
     if (!model || !seed.length) continue;
-    const generated = model.generate(seed.join(','), Number($('rngMixLen').value) || 64, Number($('rngMixTemp').value) || 0.8);
-    const nums = generated.split(',').map(Number).filter(n => Number.isFinite(n) && n >= 24 && n <= 108);
+    const seedText = seed.map(n => String.fromCharCode(n)).join('');
+    const generated = model.generate(seedText, Number($('#rngMixLen').value) || 64, 0.8);
+    const nums = Array.from(generated).map(ch => ch.charCodeAt(0)).filter(n => n >= 24 && n <= 108);
     const track = []; let tick = 0;
     for (const note of nums) { track.push({ note: Math.round(note), start: tick, duration: ppq / 2, velocity: 82, channel: ti }); tick += ppq / 2; }
     tracks.push(track);
@@ -1791,9 +1799,9 @@ $('btnMidiGen')?.addEventListener('click', async () => {
   midiGenerated = tracks; await playMidi(tracks.reduce((a, b) => a.concat(b), []), ppq);
   setText('midiStatus', 'Сгенерировано треков: ' + tracks.length);
 });
-$('btnMidiExport')?.addEventListener('click', () => {
+$('#btnMidiExport')?.addEventListener('click', () => {
   if (!midiGenerated.length) return toast('Сначала сгенерируй MIDI');
-  const bytes = writeMidi(midiGenerated, Number($('rngMixPpq').value) || 480);
+  const bytes = writeMidi(midiGenerated, Number($('#rngMixPpq').value) || 480);
   downloadBlob(new Blob([bytes], { type: 'audio/midi' }), 'mini-ai-generated.mid');
 });
 
@@ -1810,7 +1818,7 @@ async function initApp() {
     state.midiModels = {};
     const savedMidi = (await dbGet('midiModels')) || {};
     for (const [k, v] of Object.entries(savedMidi)) { try { state.midiModels[k] = MiniTrainer.deserialize(v); } catch (e) {} }
-    $('corpusInput').value = state.corpus; $('syncUrl').value = state.syncUrl;
+    $('#corpusInput').value = state.corpus; $('#syncUrl').value = state.syncUrl;
     for (const [id, value] of Object.entries(state.settings)) if ($(id)) $(id).value = value;
     bindRange('rngCtx', 'lblCtx'); bindRange('rngEmb', 'lblEmb'); bindRange('rngHid', 'lblHid');
     bindRange('rngSteps', 'lblSteps'); bindRange('rngTemp', 'lblTemp');
