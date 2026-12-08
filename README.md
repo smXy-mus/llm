@@ -30,7 +30,7 @@ npx wrangler kv namespace create CONFIG
 
 Wrangler выведет ID namespace. Открой `wrangler.toml` и замени значение `REPLACE_WITH_KV_NAMESPACE_ID` на этот ID. Binding должен остаться `CONFIG`.
 
-В текущем конфиге R2 binding называется `MODELS`; Worker обращается к нему как `env.MODELS`. Не переименовывай только одну из этих сторон.
+В текущем конфиге R2 binding называется `BUCKET`; Worker обращается к нему как `env.BUCKET`. Не переименовывай только одну из этих сторон.
 
 ## 3. Деплой Worker
 
