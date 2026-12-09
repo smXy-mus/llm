@@ -519,7 +519,7 @@ async function processBackgroundTraining(env) {
     if (job.completed >= job.steps) {
       job.status = "completed";
       await env.CONFIG.put(`snapshot:${job.userId}`, JSON.stringify({
-        model: job.model, corpus: job.text, trainedAt: Date.now()
+        model: job.model, corpus: job.text, topics: [], photos: [], trainedAt: Date.now()
       }));
     }
     await env.CONFIG.put(key, JSON.stringify(job));
