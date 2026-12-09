@@ -1761,17 +1761,52 @@ $('#btnTrain')?.addEventListener('click', async () => {
 });
 $('#btnStop')?.addEventListener('click', () => { state.training.stop = true; setText('trainStatus', 'Останавливаю…'); });
 
+function makeAnswerSeed(prompt) {
+  return 'Q: ' + String(prompt || '').trim() + '\nA:';
+}
+function cleanAnswerText(text) {
+  let value = String(text || '').trim();
+  value = value.replace(/^Q:[^\r\n]*(?:\r?\n)+A:\s*/i, '');
+  value = value.replace(/^A:\s*/i, '');
+  const nextQuestion = value.search(/\r?\n\s*Q:\s*/i);
+  if (nextQuestion >= 0) value = value.slice(0, nextQuestion);
+  return value.trim();
+}
 function findCorpusAnswer(prompt) {
-  const chunks = state.corpus.split(/\n{2,}/).filter(Boolean);
-  const terms = prompt.toLowerCase().match(/[а-яёa-z0-9]{3,}/g) || [];
+  const source = String(state.corpus || '');
+  const terms = String(prompt || '').toLowerCase().replace(/ё/g, 'е').match(/[а-яa-z0-9]{3,}/g) || [];
+  if (!terms.length) return '';
+
+  // Формат обучающих пар: Q: вопрос, A: ответ. Возвращаем только содержимое A.
+  const records = source.split(/(?=^\s*Q:\s*)/gim).filter(Boolean);
+  let bestAnswer = '', bestScore = 0;
+  for (const record of records) {
+    const match = record.match(/^\s*Q:\s*([\s\S]*?)\r?\n\s*A:\s*([\s\S]*?)(?=\r?\n\s*Q:\s*|$)/i);
+    if (!match) continue;
+    const question = match[1].toLowerCase().replace(/ё/g, 'е');
+    const answer = match[2].trim();
+    if (!answer) continue;
+    let hits = 0;
+    for (const term of terms) if (question.includes(term)) hits++;
+    const score = hits / terms.length;
+    if (score > bestScore) { bestScore = score; bestAnswer = answer; }
+  }
+  if (bestScore >= 0.2) return cleanAnswerText(bestAnswer).slice(0, 1400);
+
+  // Совместимость со старым корпусом: если в найденном фрагменте есть A:,
+  // не показываем пользователю строку с вопросом.
+  const chunks = source.split(/\n{2,}/).filter(Boolean);
   let best = '', score = 0;
   for (const chunk of chunks) {
-    const low = chunk.toLowerCase(); let n = 0;
-    for (const t of terms) if (low.includes(t)) n++;
-    const s = n / Math.max(1, terms.length);
-    if (s > score) { score = s; best = chunk; }
+    const low = chunk.toLowerCase().replace(/ё/g, 'е');
+    let hits = 0;
+    for (const term of terms) if (low.includes(term)) hits++;
+    const current = hits / terms.length;
+    if (current > score) { score = current; best = chunk; }
   }
-  return score >= 0.2 ? best.slice(0, 1400) : '';
+  if (score < 0.2) return '';
+  const answerMatch = best.match(/(?:^|\r?\n)\s*A:\s*([\s\S]*)/i);
+  return cleanAnswerText(answerMatch ? answerMatch[1] : best).slice(0, 1400);
 }
 async function generateText(prompt, server = false) {
   const answer = findCorpusAnswer(prompt);
@@ -1780,15 +1815,19 @@ async function generateText(prompt, server = false) {
     try {
       const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
-        body: JSON.stringify({ model: state.model.serialize(), seed: prompt, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
+        body: JSON.stringify({ model: state.model.serialize(), seed: makeAnswerSeed(prompt), len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
       });
       if (res.ok) {
         const data = await res.json();
-        if (data.text || data.reply) return data.text || data.reply;
+        if (data.text || data.reply) return cleanAnswerText(data.text || data.reply);
       }
     } catch (error) { console.warn('Серверная генерация недоступна, использую локальную модель:', error); }
   }
-  if (state.model) return state.model.generate(prompt, 220, Number($('#rngTemp')?.value || 0.8));
+  if (state.model) {
+    const seed = makeAnswerSeed(prompt);
+    const generated = state.model.generate(seed, 220, Number($('#rngTemp')?.value || 0.8));
+    return cleanAnswerText(generated.slice(seed.length));
+  }
   return 'Пока нечего ответить. Добавь материал в корпус и обучи модель.';
 }
 $('#btnGen')?.addEventListener('click', async () => {
@@ -1855,10 +1894,10 @@ async function sendChat() {
       try {
         const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
-          body: JSON.stringify({ model: state.model.serialize(), seed: prompt, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
+          body: JSON.stringify({ model: state.model.serialize(), seed: makeAnswerSeed(prompt), len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json(); reply = data.text || data.reply || 'Сервер не вернул ответ';
+        const data = await res.json(); reply = cleanAnswerText(data.text || data.reply || 'Сервер не вернул ответ');
       } catch (serverError) {
         console.warn('Серверный чат недоступен, использую локальную модель:', serverError);
         reply = await generateText(prompt, false);
