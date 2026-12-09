@@ -1182,9 +1182,15 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
           steps: count
         })
       });
+      const responseText = await response.text();
       let data;
-      try { data = await response.json(); }
-      catch { throw new Error('Worker вернул некорректный ответ при обучении'); }
+      try {
+        data = JSON.parse(responseText);
+      } catch {
+        const contentType = response.headers.get('content-type') || 'не указан';
+        const preview = responseText.slice(0, 240).replace(/\\s+/g, ' ').trim();
+        throw new Error('HTTP ' + response.status + '; Content-Type: ' + contentType + '; ответ: ' + (preview || '(пусто)'));
+      }
       if (!response.ok) throw new Error(data.error || ('Ошибка сервера HTTP ' + response.status));
       if (!data.model || data.steps !== count || !Number.isFinite(data.loss)) {
         throw new Error('Worker вернул неполный результат обучения');
