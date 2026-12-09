@@ -663,7 +663,13 @@
             <div class="slider-head"><label for="rngTemp">Температура</label><span id="lblTemp">0.8</span></div>
             <input id="rngTemp" type="range" min="0.1" max="2" step="0.1" value="0.8">
           </div>
-          <label class="check-row"><input id="chkEarly" type="checkbox" checked> Ранняя остановка при отсутствии улучшения</label>
+          <label class="field-label" for="trainMode">Режим обучения</label>
+          <select id="trainMode" class="field">
+            <option value="local" selected>Локально — только это устройство</option>
+            <option value="hybrid">Гибридно — устройство + Cloudflare</option>
+          </select>
+          <p class="hint">Гибридный режим делит шаги обучения поровну между устройством и сервером. Требуется доступный URL Worker в разделе «Синхронизация».</p>
+          <label class="check-row"><input id="chkEarly" type="checkbox" checked> Ранняя остановка при отсутствии улучшения (только локальный режим)</label>
           <div class="progress"><span id="trainProg"></span></div>
           <div class="row wrap" style="margin-top:12px">
             <button id="btnTrain" class="btn btn-primary">Обучить</button>
@@ -1129,6 +1135,94 @@ async function trainModel(trainer, text, options = {}, callback = () => {}) {
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   return { stopped: !!state.training.stop, steps: completed, loss: losses.length ? losses[losses.length - 1] : NaN };
+}
+
+// Гибридное обучение: локальная и серверная копии стартуют с одинаковых весов.
+async function trainHybrid(localTrainer, initialTrainer, text, options, callback = () => {}) {
+  const total = options.steps;
+  const localSteps = Math.ceil(total / 2);
+  const serverSteps = Math.floor(total / 2);
+  if (!serverSteps) {
+    return { localOnly: true, local: await trainModel(localTrainer, text, { ...options, steps: total }, callback) };
+  }
+
+  const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+  if (!base) throw new Error('Для гибридного режима сначала укажи URL Cloudflare Worker в разделе «Синхронизация»');
+  const opsPerStep = localTrainer.V * localTrainer.H + localTrainer.H * localTrainer.C * localTrainer.E;
+  const batchSize = Math.min(10, Math.floor(200000 / Math.max(1, opsPerStep)));
+  if (batchSize < 1) throw new Error('Эта конфигурация слишком большая для бесплатного серверного обучения. Уменьши контекст, embedding, скрытый слой или словарь.');
+
+  let localDone = 0, serverDone = 0, serverLoss = 0;
+  let remoteTrainer = MiniTrainer.deserialize(initialTrainer.serialize());
+  const report = (loss, source) => callback({
+    progress: (localDone + serverDone) / total,
+    step: localDone + serverDone,
+    total,
+    loss,
+    source
+  });
+
+  const localPromise = trainModel(localTrainer, text, {
+    ...options, steps: localSteps, early: false
+  }, info => {
+    localDone = info.step;
+    report(info.loss, 'Устройство');
+  });
+
+  const serverPromise = (async () => {
+    while (serverDone < serverSteps && !state.training.stop) {
+      const count = Math.min(batchSize, serverSteps - serverDone);
+      const response = await fetch(base + '/api/train', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model: remoteTrainer.serialize(),
+          text,
+          steps: count
+        })
+      });
+      let data;
+      try { data = await response.json(); }
+      catch { throw new Error('Worker вернул некорректный ответ при обучении'); }
+      if (!response.ok) throw new Error(data.error || ('Ошибка сервера HTTP ' + response.status));
+      if (!data.model || data.steps !== count || !Number.isFinite(data.loss)) {
+        throw new Error('Worker вернул неполный результат обучения');
+      }
+      remoteTrainer = MiniTrainer.deserialize(data.model);
+      serverDone += data.steps;
+      serverLoss = data.loss;
+      report((serverLoss + (localDone ? 0 : serverLoss)) / (localDone ? 2 : 1), 'Cloudflare');
+    }
+    return { steps: serverDone, loss: serverDone ? serverLoss : NaN, stopped: state.training.stop };
+  })();
+
+  const [localResult, serverResult] = await Promise.allSettled([localPromise, serverPromise]);
+  if (localResult.status !== 'fulfilled') throw localResult.reason;
+  const local = localResult.value;
+  if (serverResult.status === 'fulfilled' && serverDone > 0) {
+    const remote = remoteTrainer.serialize();
+    for (const key of ['Emb', 'W1', 'b1', 'W2', 'b2']) {
+      const target = localTrainer[key];
+      const other = remote[key];
+      for (let i = 0; i < target.length; i++) target[i] = (target[i] + other[i]) * 0.5;
+    }
+    return {
+      stopped: local.stopped || serverResult.value.stopped,
+      steps: local.steps + serverDone,
+      loss: (local.loss + serverResult.value.loss) * 0.5,
+      serverSteps: serverDone,
+      localSteps: local.steps,
+      hybrid: true
+    };
+  }
+
+  return {
+    ...local,
+    hybrid: false,
+    serverError: serverResult.status === 'rejected' ? serverResult.reason.message : 'Серверная часть не выполнила шаги',
+    serverSteps: serverDone,
+    localSteps: local.steps
+  };
 }
 
 // Общее состояние приложения.
@@ -1627,20 +1721,36 @@ $('#btnTrain')?.addEventListener('click', async () => {
   if (Array.from(text).length <= Number($('#rngCtx').value)) return toast('Текст должен быть длиннее выбранного контекста');
   state.corpus = text; const vocab = buildVocab(text);
   if (vocab.length < 2) return toast('В корпусе слишком мало разных символов');
-  const opts = { ctx: Number($('#rngCtx').value), emb: Number($('#rngEmb').value), hid: Number($('#rngHid').value), steps: Number($('#rngSteps').value), temp: Number($('#rngTemp').value), early: $('#chkEarly').checked };
-  state.model = new MiniTrainer(vocab, opts.ctx, opts.emb, opts.hid);
+  const mode = $('#trainMode')?.value || 'local';
+  const opts = { ctx: Number($('#rngCtx').value), emb: Number($('#rngEmb').value), hid: Number($('#rngHid').value), steps: Number($('#rngSteps').value), temp: Number($('#rngTemp').value), early: mode === 'local' && $('#chkEarly').checked };
+  const initialTrainer = new MiniTrainer(vocab, opts.ctx, opts.emb, opts.hid);
+  state.model = mode === 'hybrid'
+    ? MiniTrainer.deserialize(initialTrainer.serialize())
+    : initialTrainer;
   state.training.stop = false; $('#btnTrain').disabled = true; $('#btnStop').disabled = false;
-  setText('trainStatus', 'Обучение…'); setProgress($('#trainProg'), 0);
+  setText('trainStatus', mode === 'hybrid' ? 'Гибридное обучение запускается…' : 'Локальное обучение…');
+  setProgress($('#trainProg'), 0);
   try {
-    const result = await trainModel(state.model, text, opts, info => {
-      setProgress($('#trainProg'), info.progress); setText('trainLoss', Number(info.loss).toFixed(4));
-      setText('trainStatus', 'Шаг ' + info.step + ' / ' + opts.steps);
-    });
-    await saveValue('corpus', text); await saveValue('textModel', state.model.serialize());
-    setText('trainStatus', result.stopped ? 'Остановлено' : 'Обучение завершено');
-    toast('Модель сохранена');
-  } catch (e) { console.error(e); setText('trainStatus', 'Ошибка обучения'); toast('Ошибка обучения: ' + e.message); }
-  finally { $('#btnTrain').disabled = false; $('#btnStop').disabled = true; }
+    const onProgress = info => {
+      setProgress($('#trainProg'), info.progress);
+      setText('trainLoss', Number(info.loss).toFixed(4));
+      setText('trainStatus', (info.source ? info.source + ': ' : '') + 'Шаг ' + info.step + ' / ' + opts.steps);
+    };
+    const result = mode === 'hybrid'
+      ? await trainHybrid(state.model, initialTrainer, text, opts, onProgress)
+      : await trainModel(state.model, text, opts, onProgress);
+    await saveValue('corpus', text);
+    await saveValue('textModel', state.model.serialize());
+    if (mode === 'hybrid' && result.serverError) {
+      setText('trainStatus', 'Сохранена локальная часть; Cloudflare остановился: ' + result.serverError);
+      toast('Серверная часть не завершилась. Локальная модель сохранена.');
+    } else {
+      setText('trainStatus', result.stopped ? 'Остановлено' : (mode === 'hybrid' ? 'Гибридное обучение завершено' : 'Обучение завершено'));
+      toast(mode === 'hybrid' ? 'Общая модель объединена и сохранена' : 'Модель сохранена');
+    }
+  } catch (e) {
+    console.error(e); setText('trainStatus', 'Ошибка обучения: ' + e.message); toast('Ошибка обучения: ' + e.message);
+  } finally { $('#btnTrain').disabled = false; $('#btnStop').disabled = true; }
 });
 $('#btnStop')?.addEventListener('click', () => { state.training.stop = true; setText('trainStatus', 'Останавливаю…'); });
 
