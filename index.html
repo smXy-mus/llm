@@ -2419,7 +2419,7 @@ async function initApp() {
     state.settings = (await dbGet('settings')) || {};
     state.photoAE = (await dbGet('photoModel')) ? ImageAutoencoder.deserialize(await dbGet('photoModel')) : null;
     state.photoMemory = PhotoMemory.deserialize((await dbGet('photoMemory')) || []);
-    state.syncUrl = normalizeWorkerUrl((await dbGet('syncUrl')) || '');
+    state.syncUrl = normalizeWorkerUrl((await dbGet('syncUrl')) || 'https://mini-ai.topsitop681.workers.dev');
     state.topics = (await dbGet('topics')) || [];
     state.midiModels = {};
     const savedMidi = (await dbGet('midiModels')) || {};
