@@ -324,7 +324,7 @@ async function generate(request) {
 }
 
 // Снапшоты хранятся в KV: R2 и банковская карта не нужны.
-// Ограничение запроса 8 МБ оставляет запас до лимита одного KV-значения.
+// Ограничение запроса 20 МБ оставляет запас до лимита одного KV-значения.
 async function saveSnapshot(request, env) {
   const userId = userIdFrom(request);
   if (!env.CONFIG) throw new HttpError(503, "KV Namespace CONFIG не настроен");
