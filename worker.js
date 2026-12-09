@@ -1,6 +1,6 @@
 // Mini AI — серверная часть Cloudflare Worker (ES2022).
 
-const MAX_BODY = 8 * 1024 * 1024;
+const MAX_BODY = 20 * 1024 * 1024;
 const MAX_OPS = 100_000_000;
 
 const CORS = {
@@ -31,7 +31,7 @@ function json(data, status = 200) {
 async function readJson(request) {
   const declared = Number(request.headers.get("Content-Length") || 0);
   if (declared > MAX_BODY) {
-    throw new HttpError(413, "Тело запроса больше 8 МБ");
+    throw new HttpError(413, "Тело запроса больше 20 МБ");
   }
   if (!request.body) throw new HttpError(400, "Ожидалось JSON-тело");
 
@@ -45,7 +45,7 @@ async function readJson(request) {
     size += value.byteLength;
     if (size > MAX_BODY) {
       await reader.cancel();
-      throw new HttpError(413, "Тело запроса больше 8 МБ");
+      throw new HttpError(413, "Тело запроса больше 20 МБ");
     }
     chunks.push(value);
   }
@@ -239,7 +239,7 @@ async function saveSnapshot(request, env) {
   const serialized = JSON.stringify(body.snapshot);
   const bytes = new TextEncoder().encode(serialized);
   if (bytes.byteLength > MAX_BODY) {
-    throw new HttpError(413, "Снапшот больше 8 МБ");
+    throw new HttpError(413, "Снапшот больше 20 МБ");
   }
 
   await env.CONFIG.put(`snapshot:${userId}`, serialized);
