@@ -1820,7 +1820,22 @@ $('#btnTrain')?.addEventListener('click', async () => {
     console.error(e); setText('trainStatus', 'Ошибка обучения: ' + e.message); toast('Ошибка обучения: ' + e.message);
   } finally { $('#btnTrain').disabled = false; $('#btnStop').disabled = true; }
 });
-$('#btnStop')?.addEventListener('click', () => { state.training.stop = true; setText('trainStatus', 'Останавливаю…'); });
+$('#btnStop')?.addEventListener('click', async () => {
+  state.training.stop = true;
+  if (($('#trainMode')?.value || 'local') === 'server') {
+    const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+    try {
+      const response = await fetch(base + '/api/train/cancel', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
+        body: '{}'
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
+      setText('trainStatus', 'Остановка фонового обучения запрошена');
+    } catch (error) { setText('trainStatus', 'Не удалось остановить задачу: ' + error.message); }
+  } else setText('trainStatus', 'Останавливаю…');
+});
 $('#btnResumeTrain')?.addEventListener('click', resumeBackgroundTraining);
 
 function makeAnswerSeed(prompt) {
