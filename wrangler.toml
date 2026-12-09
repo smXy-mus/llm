@@ -12,4 +12,4 @@ bucket_name = "mini-ai-models"
 # npx wrangler kv namespace create CONFIG
 [[kv_namespaces]]
 binding = "CONFIG"
-id = "REPLACE_WITH_KV_NAMESPACE_ID"
+id = "905db52700a64ca8bbd7411933234777"
