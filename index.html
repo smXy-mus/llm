@@ -750,6 +750,7 @@
           <label class="check-row"><input id="chkServerChat" type="checkbox"> 🌐 Ответы с сервера</label>
           <label class="check-row"><input id="chkAutoKnowledge" type="checkbox" checked> 🧠 Автопоиск: сначала локальная память, затем интернет</label>
           <div id="knowledgeStatus" class="hint" aria-live="polite">Локальная база знаний: загрузка…</div>
+          <button id="btnClearKnowledge" class="btn btn-sm btn-ghost">Очистить базу знаний</button>
         </div>
       </section>
 
@@ -2174,11 +2175,18 @@ async function sendChat() {
     renderChat();
     let reply;
     if ($('#chkAutoKnowledge')?.checked) {
-      const knowledgeReply = await answerWithKnowledge(prompt);
-      reply = knowledgeReply || await generateText(prompt, $('#chkServerChat').checked, chatSeed);
-      if (!knowledgeReply) {
+      let knowledgeReply = '';
+      try {
+        knowledgeReply = await answerWithKnowledge(prompt);
+      } catch (knowledgeError) {
+        console.warn('Автопоиск знаний недоступен:', knowledgeError);
         const status = $('#knowledgeStatus');
-        if (status) status.textContent = 'В локальной памяти и найденных статьях ничего подходящего нет. Ответ сформирован моделью.';
+        if (status) status.textContent = 'Не удалось выполнить интернет-поиск: ' + knowledgeError.message;
+      }
+      reply = knowledgeReply || await generateText(prompt, $('#chkServerChat').checked, chatSeed);
+      if (!knowledgeReply && !$('#knowledgeStatus')?.textContent.includes('Не удалось выполнить')) {
+        const status = $('#knowledgeStatus');
+        if (status) status.textContent = 'Подходящих материалов не найдено. Ответ сформирован моделью.';
       }
     } else {
       reply = await generateText(prompt, $('#chkServerChat').checked, chatSeed);
@@ -2197,6 +2205,12 @@ async function sendChat() {
   }
 }
 updateKnowledgeStatus();
+$('#btnClearKnowledge')?.addEventListener('click', async () => {
+  if (!confirm('Удалить все сохранённые интернет-материалы с этого устройства?')) return;
+  await dbSet(KNOWLEDGE_KEY, []);
+  await updateKnowledgeStatus();
+  toast('Локальная база знаний очищена');
+});
 $('#btnChatSend')?.addEventListener('click', sendChat);
 $('#chatInput')?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
 $('#btnChatMic')?.addEventListener('click', () => startVoice(t => { $('#chatInput').value = t; sendChat(); }));
