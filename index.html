@@ -669,7 +669,8 @@
             <option value="local">Локально — только это устройство</option>
             <option value="hybrid">Гибридно — устройство + Cloudflare</option>
           </select>
-          <p class="hint">В режиме «Только сервер» обучение выполняется в фоне на Cloudflare Worker: после запуска страницу можно закрыть. Cron обрабатывает небольшие пакеты примерно раз в минуту. Когда вернёшься, нажми «Проверить фоновую задачу», чтобы получить готовую модель.</p>
+          <label class="check-row"><input id="chkBackgroundTrain" type="checkbox" checked> Фоновое обучение (продолжится после закрытия страницы)</label>
+          <p id="trainModeHint" class="hint">Фоновый режим: Worker обучает модель небольшими пакетами через Cron. Обычный режим: устройство последовательно отправляет небольшие пакеты на сервер, пока страница открыта.</p>
           <label class="check-row"><input id="chkEarly" type="checkbox" checked> Ранняя остановка при отсутствии улучшения (только локальный режим)</label>
           <div class="progress"><span id="trainProg"></span></div>
           <div class="row wrap" style="margin-top:12px">
@@ -1169,6 +1170,38 @@ async function readWorkerJson(response, action, requestedUrl = '') {
     throw new Error((data.error || (action + ': HTTP ' + response.status)) + '. ' + responseInfo);
   }
   return data;
+}
+
+async function trainServerDirect(initialTrainer, text, options, callback = () => {}) {
+  const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
+  if (!base) throw new Error('Для серверного обучения укажи URL Cloudflare Worker в разделе «Синхронизация»');
+  const opsPerStep = initialTrainer.V * initialTrainer.H + initialTrainer.H * initialTrainer.inputSize;
+  const batchSize = Math.min(10, Math.floor(200000 / Math.max(1, opsPerStep)));
+  if (batchSize < 1) throw new Error('Эта конфигурация слишком тяжёлая для одного серверного шага. Уменьши размеры модели.');
+  const headers = { 'Content-Type': 'application/json', 'X-User-Id': getUid() };
+  let completed = 0, lastLoss = NaN;
+  let trainer = initialTrainer;
+  while (completed < options.steps) {
+    if (state.training.stop) return { stopped: true, steps: completed, loss: lastLoss, serverOnly: true };
+    const steps = Math.min(batchSize, options.steps - completed);
+    const response = await fetch(base + '/api/train', {
+      method: 'POST', headers,
+      body: JSON.stringify({ model: trainer.serialize(), text, steps })
+    });
+    const data = await readWorkerJson(response, 'Серверное обучение', base + '/api/train');
+    if (!data.model) throw new Error('Сервер не вернул обученную модель');
+    trainer = MiniTrainer.deserialize(data.model);
+    state.model = trainer;
+    completed += Number(data.steps) || steps;
+    lastLoss = Number.isFinite(data.loss) ? data.loss : NaN;
+    callback({
+      progress: completed / options.steps, step: completed, total: options.steps,
+      loss: lastLoss, source: 'Cloudflare (обычный режим)'
+    });
+  }
+  state.model = trainer;
+  await saveValue('textModel', trainer.serialize());
+  return { stopped: false, steps: completed, loss: lastLoss, serverOnly: true };
 }
 
 async function trainServerOnly(initialTrainer, text, options, callback = () => {}) {
@@ -1838,11 +1871,12 @@ $('#btnTrain')?.addEventListener('click', async () => {
   state.corpus = text; const vocab = buildVocab(text);
   if (vocab.length < 2) return toast('В корпусе слишком мало разных символов');
   const mode = $('#trainMode')?.value || 'local';
+  const background = mode === 'server' && $('#chkBackgroundTrain')?.checked;
   const opts = { ctx: Number($('#rngCtx').value), emb: Number($('#rngEmb').value), hid: Number($('#rngHid').value), steps: Number($('#rngSteps').value), temp: Number($('#rngTemp').value), early: mode === 'local' && $('#chkEarly').checked };
   const initialTrainer = new MiniTrainer(vocab, opts.ctx, opts.emb, opts.hid);
   state.model = initialTrainer;
   state.training.stop = false; $('#btnTrain').disabled = true; $('#btnStop').disabled = false;
-  setText('trainStatusText', mode === 'server' ? 'Запуск фонового обучения…' : mode === 'hybrid' ? 'Гибридное обучение запускается…' : 'Локальное обучение…');
+  setText('trainStatusText', mode === 'server' ? (background ? 'Запуск фонового обучения…' : 'Запуск обычного серверного обучения…') : mode === 'hybrid' ? 'Гибридное обучение запускается…' : 'Локальное обучение…');
    setText('trainLoss', 'loss: —');
   setProgress($('#trainProg'), 0);
   try {
@@ -1853,7 +1887,9 @@ $('#btnTrain')?.addEventListener('click', async () => {
       setText('trainStatusText', (info.source ? info.source + ': ' : '') + 'Шаг ' + info.step + ' / ' + opts.steps + ' · ' + percent + '%');
     };
     const result = mode === 'server'
-      ? await trainServerOnly(initialTrainer, text, opts, onProgress)
+      ? (background
+          ? await trainServerOnly(initialTrainer, text, opts, onProgress)
+          : await trainServerDirect(initialTrainer, text, opts, onProgress))
       : mode === 'hybrid'
         ? await trainHybrid(state.model, initialTrainer, text, opts, onProgress)
         : await trainModel(state.model, text, opts, onProgress);
@@ -1873,7 +1909,7 @@ $('#btnTrain')?.addEventListener('click', async () => {
 });
 $('#btnStop')?.addEventListener('click', async () => {
   state.training.stop = true;
-  if (($('#trainMode')?.value || 'local') === 'server') {
+  if (($('#trainMode')?.value || 'local') === 'server' && $('#chkBackgroundTrain')?.checked) {
     const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
     try {
       const response = await fetch(base + '/api/train/cancel', {
