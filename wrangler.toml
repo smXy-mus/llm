@@ -2,14 +2,7 @@ name = "mini-ai"
 main = "worker.js"
 compatibility_date = "2026-12-09"
 
-# Создать бакет:
-# npx wrangler r2 bucket create mini-ai-models
-[[r2_buckets]]
-binding = "BUCKET"
-bucket_name = "mini-ai-models"
-
-# Создать KV namespace:
-# npx wrangler kv namespace create CONFIG
+# Облачные снапшоты и каталог моделей используют уже созданный KV.
 [[kv_namespaces]]
 binding = "CONFIG"
 id = "905db52700a64ca8bbd7411933234777"
