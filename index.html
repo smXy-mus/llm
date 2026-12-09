@@ -1188,7 +1188,7 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
         data = JSON.parse(responseText);
       } catch {
         const contentType = response.headers.get('content-type') || 'не указан';
-        const preview = responseText.slice(0, 240).replace(/\\s+/g, ' ').trim();
+        const preview = responseText.slice(0, 240).replace(/\s+/g, ' ').trim();
         throw new Error('HTTP ' + response.status + '; Content-Type: ' + contentType + '; ответ: ' + (preview || '(пусто)'));
       }
       if (!response.ok) throw new Error(data.error || ('Ошибка сервера HTTP ' + response.status));
