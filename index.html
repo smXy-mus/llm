@@ -1180,14 +1180,30 @@ async function trainServerOnly(initialTrainer, text, options, callback = () => {
   });
   await readWorkerJson(startResponse, 'Запуск фонового обучения', base + '/api/train/start');
   setText('trainStatus', 'Задача передана Cloudflare. Можно закрыть страницу — обучение продолжится на сервере.');
-  return await watchBackgroundTraining(base, callback);
+  return await watchBackgroundTraining(base, callback, true);
 }
 
-async function watchBackgroundTraining(base, callback = () => {}) {
+async function watchBackgroundTraining(base, callback = () => {}, waitForVisibility = false) {
   const headers = { 'X-User-Id': getUid() };
+  const visibilityDeadline = Date.now() + (waitForVisibility ? 90000 : 0);
+  let visible = false;
   while (true) {
     const response = await fetch(base.replace(/\/$/, '') + '/api/train/status', { headers, cache: 'no-store' });
-    const data = await readWorkerJson(response, 'Проверка фоновой задачи', base.replace(/\/$/, '') + '/api/train/status');
+    let data;
+    try {
+      data = await readWorkerJson(response, 'Проверка фоновой задачи', base.replace(/\/$/, '') + '/api/train/status');
+    } catch (error) {
+      // Cloudflare KV is eventually consistent: a write may not be visible
+      // immediately when the next request reaches another data center.
+      if (!visible && waitForVisibility && Date.now() < visibilityDeadline &&
+          /Фоновая задача не найдена/.test(error.message)) {
+        setText('trainStatus', 'Задача создана. Ожидаю синхронизации Cloudflare KV…');
+        await new Promise(resolve => setTimeout(resolve, 3000));
+        continue;
+      }
+      throw error;
+    }
+    visible = true;
     const total = Math.max(1, Number(data.total) || 1);
     const completed = Math.max(0, Number(data.completed) || 0);
     callback({
