@@ -186,6 +186,43 @@ function trainServerStep(m, chars, tokenIndex, learningRate = 0.025) {
   return loss;
 }
 
+// Поиск по открытой энциклопедии Wikipedia. Клиент сохраняет найденное в IndexedDB.
+async function searchKnowledge(request) {
+  const url = new URL(request.url);
+  const query = (url.searchParams.get("q") || "").trim();
+  const lang = url.searchParams.get("lang") === "en" ? "en" : "ru";
+  if (query.length < 2 || query.length > 180) {
+    throw new HttpError(400, "Поисковый запрос должен содержать от 2 до 180 символов");
+  }
+  const api = new URL("https://" + lang + ".wikipedia.org/w/api.php");
+  api.searchParams.set("action", "query");
+  api.searchParams.set("list", "search");
+  api.searchParams.set("srsearch", query);
+  api.searchParams.set("srlimit", "3");
+  api.searchParams.set("prop", "extracts");
+  api.searchParams.set("exintro", "1");
+  api.searchParams.set("explaintext", "1");
+  api.searchParams.set("exchars", "5000");
+  api.searchParams.set("format", "json");
+  api.searchParams.set("origin", "*");
+  const response = await fetch(api.toString(), {
+    headers: { "Accept": "application/json", "User-Agent": "Mini-AI-Knowledge/2.0" },
+    cf: { cacheTtl: 300 }
+  });
+  if (!response.ok) throw new HttpError(502, "Wikipedia временно недоступна");
+  const payload = await response.json();
+  const pages = payload && payload.query && Array.isArray(payload.query.search)
+    ? payload.query.search : [];
+  const results = pages.map(page => ({
+    pageid: page.pageid,
+    title: String(page.title || ""),
+    text: String(page.snippet || "").replace(/<[^>]*>/g, " ").replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&amp;/g, "&").slice(0, 5000),
+    url: "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(String(page.title || "").replace(/ /g, "_")),
+    source: "Wikipedia"
+  })).filter(item => item.title && item.text);
+  return json({ results, source: "Wikipedia", lang });
+}
+
 async function trainOnWorker(request) {
   const body = await readJson(request);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Некорректное тело запроса");
@@ -607,6 +644,9 @@ export default {
 
       if (url.pathname === "/api/health" && request.method === "GET") {
         return json({ ok: true, ts: Date.now() });
+      }
+      if (url.pathname === "/api/knowledge/search" && request.method === "GET") {
+        return await searchKnowledge(request);
       }
       if (url.pathname === "/api/generate" && request.method === "POST") {
         return json(await generate(request));
