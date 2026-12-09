@@ -224,10 +224,11 @@ async function generate(request) {
   return { text };
 }
 
-// Сохраняем снапшот в R2, а краткие метаданные — в KV.
+// Снапшоты хранятся в KV: R2 и банковская карта не нужны.
+// Ограничение запроса 8 МБ оставляет запас до лимита одного KV-значения.
 async function saveSnapshot(request, env) {
   const userId = userIdFrom(request);
-  if (!env.BUCKET) throw new HttpError(503, "R2 Bucket BUCKET не настроен");
+  if (!env.CONFIG) throw new HttpError(503, "KV Namespace CONFIG не настроен");
 
   const body = await readJson(request);
   if (!body || typeof body !== "object" || Array.isArray(body) ||
@@ -241,37 +242,67 @@ async function saveSnapshot(request, env) {
     throw new HttpError(413, "Снапшот больше 8 МБ");
   }
 
-  const key = `users/${userId}/snapshot.json`;
-  await env.BUCKET.put(key, serialized, {
-    httpMetadata: { contentType: "application/json; charset=utf-8" },
-  });
-
-  if (env.CONFIG) {
-    await env.CONFIG.put(`snapshot:${userId}`, JSON.stringify({
-      key,
-      size: bytes.byteLength,
-      updatedAt: Date.now(),
-    }));
-  }
-
+  await env.CONFIG.put(`snapshot:${userId}`, serialized);
   return json({ ok: true, size: bytes.byteLength });
 }
 
-// Загружаем снапшот конкретного пользователя.
+// Загружаем снапшот конкретного пользователя из KV.
 async function loadSnapshot(request, env) {
   const userId = userIdFrom(request);
-  if (!env.BUCKET) throw new HttpError(503, "R2 Bucket BUCKET не настроен");
+  if (!env.CONFIG) throw new HttpError(503, "KV Namespace CONFIG не настроен");
 
-  const key = `users/${userId}/snapshot.json`;
-  const object = await env.BUCKET.get(key);
-  if (!object) throw new HttpError(404, "Снапшот не найден");
+  const serialized = await env.CONFIG.get(`snapshot:${userId}`);
+  if (serialized === null) throw new HttpError(404, "Снапшот не найден");
 
-  return new Response(object.body, {
+  return new Response(serialized, {
     status: 200,
     headers: {
       ...CORS,
       "Content-Type": "application/json; charset=utf-8",
       "Cache-Control": "no-store",
+    },
+  });
+}
+
+// Каталог общих моделей хранится в KV под ключом models:catalog.
+// Файлы моделей лежат в GitHub Releases, Worker проксирует скачивание для CORS.
+async function listModels(env) {
+  if (!env.CONFIG) throw new HttpError(503, "KV Namespace CONFIG не настроен");
+  const raw = await env.CONFIG.get("models:catalog");
+  if (!raw) return [];
+  let models;
+  try { models = JSON.parse(raw); }
+  catch { throw new HttpError(500, "Каталог моделей повреждён"); }
+  if (!Array.isArray(models)) throw new HttpError(500, "Каталог моделей должен быть массивом");
+  return models;
+}
+
+async function downloadSharedModel(request, env) {
+  const id = new URL(request.url).searchParams.get("id") || "";
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id)) {
+    throw new HttpError(400, "Некорректный ID модели");
+  }
+  const models = await listModels(env);
+  const model = models.find(item => item && item.id === id);
+  if (!model || typeof model.url !== "string") {
+    throw new HttpError(404, "Модель не найдена в каталоге");
+  }
+  const prefix = "https://github.com/smXy-mus/llm/releases/download/";
+  if (!model.url.startsWith(prefix)) {
+    throw new HttpError(400, "Разрешены только файлы GitHub Releases этого проекта");
+  }
+
+  const upstream = await fetch(model.url, { redirect: "follow" });
+  if (!upstream.ok || !upstream.body) {
+    throw new HttpError(502, "Не удалось получить файл модели из GitHub Releases");
+  }
+  return new Response(upstream.body, {
+    status: 200,
+    headers: {
+      ...CORS,
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Disposition": `attachment; filename="${id}.json"`,
+      "Cache-Control": "public, max-age=3600",
     },
   });
 }
@@ -296,6 +327,12 @@ export default {
       }
       if (url.pathname === "/api/load" && request.method === "GET") {
         return await loadSnapshot(request, env);
+      }
+      if (url.pathname === "/api/models" && request.method === "GET") {
+        return json({ models: await listModels(env) });
+      }
+      if (url.pathname === "/api/models/download" && request.method === "GET") {
+        return await downloadSharedModel(request, env);
       }
 
       if (url.pathname.startsWith("/api/")) {
