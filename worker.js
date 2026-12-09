@@ -444,17 +444,39 @@ async function startBackgroundTraining(request, env) {
   if (!Number.isInteger(body.steps) || body.steps < 1 || body.steps > 1000000) {
     throw new HttpError(400, "Количество шагов должно быть от 1 до 1000000");
   }
-  const payload = {
-    userId, status: "running", text: body.text, steps: body.steps,
-    completed: 0, loss: null, model: body.model,
-    createdAt: Date.now(), updatedAt: Date.now()
-  };
-  const serialized = JSON.stringify(payload);
-  if (new TextEncoder().encode(serialized).byteLength > MAX_BODY) {
-    throw new HttpError(413, "Модель и корпус вместе превышают 20 МБ");
+
+  const jobKey = `training:${userId}`;
+  const existingRaw = await env.CONFIG.get(jobKey);
+  if (existingRaw) {
+    try {
+      const existing = JSON.parse(existingRaw);
+      if (existing.status === "running") {
+        throw new HttpError(409, "У тебя уже есть активная фоновая задача. Сначала проверь её статус или останови её.");
+      }
+    } catch (error) {
+      if (error instanceof HttpError) throw error;
+    }
   }
-  await env.CONFIG.put(`training:${userId}`, serialized);
-  return json({ ok: true, status: payload.status, completed: 0, total: payload.steps });
+
+  const textKey = `training-text:${userId}`;
+  const textBytes = new TextEncoder().encode(body.text).byteLength;
+  const serializedModel = JSON.stringify(body.model);
+  if (textBytes > MAX_BODY || new TextEncoder().encode(serializedModel).byteLength > MAX_BODY) {
+    throw new HttpError(413, "Корпус или модель превышают лимит 20 МБ каждый");
+  }
+
+  const now = Date.now();
+  const payload = {
+    userId, status: "running", textKey, steps: body.steps,
+    completed: 0, loss: null, model: body.model,
+    createdAt: now, updatedAt: now
+  };
+
+  // Не дублируем большой корпус в каждом checkpoint: текст неизменяемый,
+  // поэтому хранится отдельным KV-значением и читается только при обработке.
+  await env.CONFIG.put(textKey, body.text);
+  await env.CONFIG.put(jobKey, JSON.stringify(payload));
+  return json({ ok: true, status: payload.status, completed: 0, total: payload.steps, createdAt: now });
 }
 
 async function getBackgroundTraining(request, env) {
@@ -480,6 +502,7 @@ async function cancelBackgroundTraining(request, env) {
     job.status = "cancelled";
     job.updatedAt = Date.now();
     await env.CONFIG.put(key, JSON.stringify(job));
+    if (job.textKey) await env.CONFIG.delete(job.textKey);
   }
   return json({ ok: true, status: job.status, completed: job.completed, total: job.steps });
 }
@@ -504,30 +527,44 @@ async function processBackgroundTraining(env) {
 
   try {
     const model = validateModel(job.model);
-    const chars = Array.from(job.text || "");
+    // Поддерживаем старые задачи с text внутри job и новые — с отдельным textKey.
+    const corpus = typeof job.text === "string"
+      ? job.text
+      : await env.CONFIG.get(job.textKey || `training-text:${job.userId}`);
+    if (typeof corpus !== "string") throw new Error("Не найден сохранённый корпус фоновой задачи");
+    const chars = Array.from(corpus);
     if (chars.length <= model.C) throw new Error("Обучающий текст короче контекста модели");
     const opsPerStep = model.V * model.H + model.H * model.inputSize;
     const batchSize = Math.min(10, Math.floor(200000 / Math.max(1, opsPerStep)));
-    if (batchSize < 1) throw new Error("Модель слишком большая для одного бесплатного фонового пакета");
+    if (batchSize < 1) throw new Error("Модель слишком большая для одного фонового пакета");
     const count = Math.min(batchSize, job.steps - job.completed);
-    const tokenIndex = new Map(model.vocab.map((char, index) => [char, index]));
-    let loss = 0;
-    for (let i = 0; i < count; i++) loss += trainServerStep(model, chars, tokenIndex);
+    if (count < 1) {
+      job.status = "completed";
+    } else {
+      const tokenIndex = new Map(model.vocab.map((char, index) => [char, index]));
+      let loss = 0;
+      for (let i = 0; i < count; i++) loss += trainServerStep(model, chars, tokenIndex);
 
-    job.model = {
-      vocab: model.vocab, C: model.C, E: model.E, H: model.H,
-      Emb: Array.from(model.Emb), W1: Array.from(model.W1),
-      b1: Array.from(model.b1), W2: Array.from(model.W2), b2: Array.from(model.b2)
-    };
-    job.completed += count;
-    job.loss = loss / count;
+      job.model = {
+        vocab: model.vocab, C: model.C, E: model.E, H: model.H,
+        Emb: Array.from(model.Emb), W1: Array.from(model.W1),
+        b1: Array.from(model.b1), W2: Array.from(model.W2), b2: Array.from(model.b2)
+      };
+      job.completed += count;
+      job.loss = loss / count;
+    }
+
     job.updatedAt = Date.now();
     if (job.completed >= job.steps) {
       job.status = "completed";
       await env.CONFIG.put(`snapshot:${job.userId}`, JSON.stringify({
-        model: job.model, corpus: job.text, topics: [], photos: [], trainedAt: Date.now()
+        model: job.model, corpus, topics: [], photos: [], trainedAt: Date.now()
       }));
+      if (job.textKey) await env.CONFIG.delete(job.textKey);
+      delete job.text;
     }
+    // KV checkpoint теперь содержит только меняющиеся веса и метаданные,
+    // а не повторно сериализованный корпус на каждом запуске Cron.
     await env.CONFIG.put(key, JSON.stringify(job));
   } catch (error) {
     job.status = "error";
