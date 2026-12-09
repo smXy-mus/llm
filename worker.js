@@ -264,16 +264,41 @@ async function loadSnapshot(request, env) {
   });
 }
 
-// Каталог общих моделей хранится в KV под ключом models:catalog.
-// Файлы моделей лежат в GitHub Releases, Worker проксирует скачивание для CORS.
-async function listModels(env) {
-  if (!env.CONFIG) throw new HttpError(503, "KV Namespace CONFIG не настроен");
-  const raw = await env.CONFIG.get("models:catalog");
-  if (!raw) return [];
-  let models;
-  try { models = JSON.parse(raw); }
-  catch { throw new HttpError(500, "Каталог моделей повреждён"); }
-  if (!Array.isArray(models)) throw new HttpError(500, "Каталог моделей должен быть массивом");
+// Каталог автоматически собирается из JSON-файлов опубликованных GitHub Releases.
+// Благодаря этому не нужно вручную поддерживать список моделей в KV.
+async function listModels() {
+  const response = await fetch(
+    "https://api.github.com/repos/smXy-mus/llm/releases?per_page=20",
+    {
+      headers: {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "Mini-AI-Worker",
+      },
+      cf: { cacheTtl: 900, cacheEverything: true },
+    }
+  );
+  if (!response.ok) throw new HttpError(502, "Не удалось получить каталог GitHub Releases");
+  const releases = await response.json();
+  if (!Array.isArray(releases)) throw new HttpError(502, "GitHub вернул некорректный список релизов");
+
+  const models = [];
+  for (const release of releases) {
+    if (!release || release.draft || !Array.isArray(release.assets)) continue;
+    for (const asset of release.assets) {
+      if (!asset || typeof asset.name !== "string" ||
+          !asset.name.toLowerCase().endsWith(".json") ||
+          typeof asset.browser_download_url !== "string") continue;
+      const rawId = `${release.tag_name || "release"}-${asset.name}`;
+      const id = rawId.toLowerCase().replace(/[^a-z0-9._-]+/g, "-").slice(0, 64);
+      models.push({
+        id,
+        name: asset.name.replace(/\.json$/i, "").replace(/[-_]+/g, " "),
+        version: release.tag_name || "release",
+        url: asset.browser_download_url,
+        size: Number(asset.size) || 0,
+      });
+    }
+  }
   return models;
 }
 
@@ -282,7 +307,7 @@ async function downloadSharedModel(request, env) {
   if (!/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(id)) {
     throw new HttpError(400, "Некорректный ID модели");
   }
-  const models = await listModels(env);
+  const models = await listModels();
   const model = models.find(item => item && item.id === id);
   if (!model || typeof model.url !== "string") {
     throw new HttpError(404, "Модель не найдена в каталоге");
@@ -329,7 +354,7 @@ export default {
         return await loadSnapshot(request, env);
       }
       if (url.pathname === "/api/models" && request.method === "GET") {
-        return json({ models: await listModels(env) });
+        return json({ models: await listModels() });
       }
       if (url.pathname === "/api/models/download" && request.method === "GET") {
         return await downloadSharedModel(request, env);
