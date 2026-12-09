@@ -213,14 +213,36 @@ async function searchKnowledge(request) {
   const payload = await response.json();
   const pages = payload && payload.query && Array.isArray(payload.query.search)
     ? payload.query.search : [];
-  const results = pages.map(page => ({
-    pageid: page.pageid,
-    title: String(page.title || ""),
-    text: String(page.snippet || "").replace(/<[^>]*>/g, " ").replace(/&quot;/g, '"').replace(/&#039;/g, "'").replace(/&amp;/g, "&").slice(0, 5000),
-    url: "https://" + lang + ".wikipedia.org/wiki/" + encodeURIComponent(String(page.title || "").replace(/ /g, "_")),
-    source: "Wikipedia"
-  })).filter(item => item.title && item.text);
-  return json({ results, source: "Wikipedia", lang });
+  const results = await Promise.all(pages.slice(0, 3).map(async page => {
+    const title = String(page.title || "");
+    if (!title) return null;
+    const fallbackText = String(page.snippet || "")
+      .replace(/<[^>]*>/g, " ").replace(/&quot;/g, '"')
+      .replace(/&#039;/g, "'").replace(/&amp;/g, "&").trim();
+    const fallbackUrl = "https://" + lang + ".wikipedia.org/wiki/" +
+      encodeURIComponent(title.replace(/ /g, "_"));
+    try {
+      const summaryUrl = "https://" + lang + ".wikipedia.org/api/rest_v1/page/summary/" +
+        encodeURIComponent(title.replace(/ /g, "_"));
+      const summaryResponse = await fetch(summaryUrl, {
+        headers: { "Accept": "application/json", "User-Agent": "Mini-AI-Knowledge/2.0" },
+        cf: { cacheTtl: 300 }
+      });
+      if (summaryResponse.ok) {
+        const summary = await summaryResponse.json();
+        return {
+          pageid: page.pageid,
+          title: String(summary.title || title),
+          text: String(summary.extract || fallbackText).slice(0, 5000),
+          url: summary.content_urls && summary.content_urls.desktop
+            ? summary.content_urls.desktop.page : fallbackUrl,
+          source: "Wikipedia"
+        };
+      }
+    } catch { /* используем поисковый фрагмент, если API краткого описания недоступно */ }
+    return { pageid: page.pageid, title, text: fallbackText, url: fallbackUrl, source: "Wikipedia" };
+  }));
+  return json({ results: results.filter(item => item && item.text), source: "Wikipedia", lang });
 }
 
 async function trainOnWorker(request) {
