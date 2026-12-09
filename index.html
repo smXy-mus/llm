@@ -669,7 +669,7 @@
             <option value="local">Локально — только это устройство</option>
             <option value="hybrid">Гибридно — устройство + Cloudflare</option>
           </select>
-          <p class="hint">В режиме «Только сервер» обучение выполняется на Cloudflare Worker пакетами. Укажи URL Worker в разделе «Синхронизация» и не закрывай страницу до завершения.</p>
+          <p class="hint">В режиме «Только сервер» обучение выполняется в фоне на Cloudflare Worker: после запуска страницу можно закрыть. Cron обрабатывает небольшие пакеты примерно раз в минуту. Когда вернёшься, нажми «Проверить фоновую задачу», чтобы получить готовую модель.</p>
           <label class="check-row"><input id="chkEarly" type="checkbox" checked> Ранняя остановка при отсутствии улучшения (только локальный режим)</label>
           <div class="progress"><span id="trainProg"></span></div>
           <div class="row wrap" style="margin-top:12px">
