@@ -437,6 +437,9 @@ async function startBackgroundTraining(request, env) {
   const userId = userIdFrom(request);
   if (!env.CONFIG) throw new HttpError(503, "KV Namespace CONFIG не настроен");
   const body = await readJson(request);
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new HttpError(400, "Некорректное тело запроса");
+  }
   const model = validateModel(body.model);
   if (typeof body.text !== "string" || Array.from(body.text).length <= model.C) {
     throw new HttpError(400, "Обучающий текст короче контекста модели");
@@ -496,7 +499,8 @@ async function getBackgroundTraining(request, env) {
 async function cancelBackgroundTraining(request, env) {
   const userId = userIdFrom(request);
   const key = `training:${userId}`;
-  const raw = await env.CONFIG.get(key);
+  if (!env.CONFIG) throw new HttpError(503, "KV Namespace CONFIG не настроен");
+  const raw = await env.CONFIG.get(key, { cacheTtl: 30 });
   if (!raw) throw new HttpError(404, "Фоновая задача не найдена");
   const job = JSON.parse(raw);
   if (job.status === "running") {
@@ -513,7 +517,7 @@ async function processBackgroundTraining(env) {
   const listed = await env.CONFIG.list({ prefix: "training:", limit: 100 });
   let key = null, job = null;
   for (const entry of listed.keys) {
-    const raw = await env.CONFIG.get(entry.name);
+    const raw = await env.CONFIG.get(entry.name, { cacheTtl: 30 });
     if (!raw) continue;
     try {
       const candidate = JSON.parse(raw);
