@@ -446,7 +446,7 @@ async function startBackgroundTraining(request, env) {
   }
 
   const jobKey = `training:${userId}`;
-  const existingRaw = await env.CONFIG.get(jobKey);
+  const existingRaw = await env.CONFIG.get(jobKey, { cacheTtl: 30 });
   if (existingRaw) {
     try {
       const existing = JSON.parse(existingRaw);
@@ -481,7 +481,8 @@ async function startBackgroundTraining(request, env) {
 
 async function getBackgroundTraining(request, env) {
   const userId = userIdFrom(request);
-  const raw = await env.CONFIG.get(`training:${userId}`);
+  if (!env.CONFIG) throw new HttpError(503, "KV Namespace CONFIG не настроен");
+  const raw = await env.CONFIG.get(`training:${userId}`, { cacheTtl: 30 });
   if (!raw) throw new HttpError(404, "Фоновая задача не найдена");
   const job = JSON.parse(raw);
   const result = {
@@ -532,24 +533,35 @@ async function processBackgroundTraining(env) {
     // Поддерживаем старые задачи с text внутри job и новые — с отдельным textKey.
     const corpus = typeof job.text === "string"
       ? job.text
-      : await env.CONFIG.get(job.textKey || `training-text:${job.userId}`);
+      : await env.CONFIG.get(job.textKey || `training-text:${job.userId}`, { cacheTtl: 30 });
     if (typeof corpus !== "string") {
       if (job.createdAt && Date.now() - job.createdAt < 5 * 60 * 1000) return;
       throw new Error("Не найден сохранённый корпус фоновой задачи");
     }
     const chars = Array.from(corpus);
     if (chars.length <= model.C) throw new Error("Обучающий текст короче контекста модели");
-    const opsPerStep = model.V * model.H + model.H * model.inputSize;
-    const batchSize = Math.min(10, Math.floor(200000 / Math.max(1, opsPerStep)));
-    if (batchSize < 1) throw new Error("Модель слишком большая для одного фонового пакета");
-    const count = Math.min(batchSize, job.steps - job.completed);
-    if (count < 1) {
-      job.status = "completed";
-    } else {
-      const tokenIndex = new Map(model.vocab.map((char, index) => [char, index]));
-      let loss = 0;
-      for (let i = 0; i < count; i++) loss += trainServerStep(model, chars, tokenIndex);
+    // Учитываем и прямой проход, и обратное распространение градиента.
+    // На Workers Free CPU-бюджет Cron — 10 мс, поэтому оставляем запас
+    // на чтение KV, проверку модели и сериализацию checkpoint.
+    const opsPerStep = 3 * (model.V * model.H + model.H * model.inputSize) + model.inputSize;
+    const maxOpsPerSlice = 80000;
+    if (opsPerStep > maxOpsPerSlice) {
+      throw new Error("Модель слишком тяжёлая для бесплатного фонового пакета. Уменьши контекст, embedding, скрытый слой или словарь.");
+    }
+    const maxBatch = Math.min(5, Math.max(1, Math.floor(maxOpsPerSlice / Math.max(1, opsPerStep))));
+    const remaining = Math.max(0, job.steps - job.completed);
+    const tokenIndex = new Map(model.vocab.map((char, index) => [char, index]));
+    let count = 0, loss = 0;
+    const sliceStarted = performance.now();
+    // Даже маленькие модели не занимают весь лимит: прекращаем пакет
+    // примерно через 4 мс вычислений, чтобы оставить запас до лимита Cron.
+    while (count < Math.min(maxBatch, remaining)) {
+      loss += trainServerStep(model, chars, tokenIndex);
+      count++;
+      if (performance.now() - sliceStarted >= 4) break;
+    }
 
+    if (count > 0) {
       job.model = {
         vocab: model.vocab, C: model.C, E: model.E, H: model.H,
         Emb: Array.from(model.Emb), W1: Array.from(model.W1),
@@ -633,6 +645,6 @@ export default {
     }
   },
   async scheduled(controller, env, ctx) {
-    ctx.waitUntil(processBackgroundTraining(env));
+    await processBackgroundTraining(env);
   },
 };
