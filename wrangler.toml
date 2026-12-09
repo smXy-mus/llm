@@ -6,3 +6,6 @@ compatibility_date = "2026-12-09"
 [[kv_namespaces]]
 binding = "CONFIG"
 id = "905db52700a64ca8bbd7411933234777"
+
+[triggers]
+crons = ["* * * * *"]
