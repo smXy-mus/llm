@@ -2033,11 +2033,11 @@ async function sendChat() {
   topic.messages.push({ role: 'user', content: prompt });
   input.value = '';
   renderChat();
-  await saveTopics();
-  topic.messages.push({ role: 'assistant', content: '…' });
-  renderChat();
 
   try {
+    await saveTopics();
+    topic.messages.push({ role: 'assistant', content: '…' });
+    renderChat();
     const reply = await generateText(prompt, $('#chkServerChat').checked, chatSeed);
     topic.messages[topic.messages.length - 1].content = reply;
     renderChat();
