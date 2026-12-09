@@ -526,12 +526,17 @@ async function processBackgroundTraining(env) {
   if (!key || !job) return;
 
   try {
+    // Даём KV время распространить оба ключа после старта задачи.
+    if (job.createdAt && Date.now() - job.createdAt < 30000) return;
     const model = validateModel(job.model);
     // Поддерживаем старые задачи с text внутри job и новые — с отдельным textKey.
     const corpus = typeof job.text === "string"
       ? job.text
       : await env.CONFIG.get(job.textKey || `training-text:${job.userId}`);
-    if (typeof corpus !== "string") throw new Error("Не найден сохранённый корпус фоновой задачи");
+    if (typeof corpus !== "string") {
+      if (job.createdAt && Date.now() - job.createdAt < 5 * 60 * 1000) return;
+      throw new Error("Не найден сохранённый корпус фоновой задачи");
+    }
     const chars = Array.from(corpus);
     if (chars.length <= model.C) throw new Error("Обучающий текст короче контекста модели");
     const opsPerStep = model.V * model.H + model.H * model.inputSize;
