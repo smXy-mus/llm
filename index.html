@@ -1175,7 +1175,7 @@ async function readWorkerJson(response, action, requestedUrl = '') {
 async function trainServerDirect(initialTrainer, text, options, callback = () => {}) {
   const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
   if (!base) throw new Error('Для серверного обучения укажи URL Cloudflare Worker в разделе «Синхронизация»');
-  const opsPerStep = initialTrainer.V * initialTrainer.H + initialTrainer.H * initialTrainer.inputSize;
+  const opsPerStep = initialTrainer.V * initialTrainer.H + initialTrainer.H * initialTrainer.C * initialTrainer.E;
   const batchSize = Math.min(10, Math.floor(200000 / Math.max(1, opsPerStep)));
   if (batchSize < 1) throw new Error('Эта конфигурация слишком тяжёлая для одного серверного шага. Уменьши размеры модели.');
   const headers = { 'Content-Type': 'application/json', 'X-User-Id': getUid() };
@@ -1863,6 +1863,17 @@ $('#btnWikiLearn')?.addEventListener('click', async () => {
     setText('wikiStatus', 'Добавлено в корпус'); toast('Материал добавлен');
   } catch (e) { setText('wikiStatus', 'Не удалось получить статью'); toast('Ошибка загрузки Википедии'); }
 });
+
+function syncTrainingModeControls() {
+  const isServer = ($('#trainMode')?.value || 'local') === 'server';
+  const toggle = $('#chkBackgroundTrain');
+  const resume = $('#btnResumeTrain');
+  if (toggle) toggle.disabled = !isServer;
+  if (resume) resume.disabled = !isServer || !toggle?.checked;
+}
+$('#trainMode')?.addEventListener('change', syncTrainingModeControls);
+$('#chkBackgroundTrain')?.addEventListener('change', syncTrainingModeControls);
+syncTrainingModeControls();
 
 $('#btnTrain')?.addEventListener('click', async () => {
   const text = $('#corpusInput').value.trim();
