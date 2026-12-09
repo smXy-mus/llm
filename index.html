@@ -1869,7 +1869,7 @@ function syncTrainingModeControls() {
   const toggle = $('#chkBackgroundTrain');
   const resume = $('#btnResumeTrain');
   if (toggle) toggle.disabled = !isServer;
-  if (resume) resume.disabled = !isServer || !toggle?.checked;
+  if (resume) resume.disabled = !isServer;
 }
 $('#trainMode')?.addEventListener('change', syncTrainingModeControls);
 $('#chkBackgroundTrain')?.addEventListener('change', syncTrainingModeControls);
