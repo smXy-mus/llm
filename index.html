@@ -1027,8 +1027,8 @@ class MiniTrainer {
     return { x, hidden, logits, probs: softmax(logits, temperature) };
   }
 
-  trainStep(text) {
-    const chars = Array.from(text);
+  trainStep(textOrChars) {
+    const chars = Array.isArray(textOrChars) ? textOrChars : Array.from(String(textOrChars || ""));
     if (chars.length <= this.C) throw new Error('Текст должен быть длиннее контекста модели');
     const start = Math.floor(Math.random() * (chars.length - this.C));
     const context = new Array(this.C);
@@ -1109,7 +1109,8 @@ function buildVocab(text) {
 
 // Обучение уступает управление браузеру каждые 30 шагов.
 async function trainModel(trainer, text, options = {}, callback = () => {}) {
-  if (Array.from(String(text || '')).length <= trainer.C) throw new Error('Текст должен быть длиннее контекста модели');
+  const chars = Array.from(String(text || ''));
+  if (chars.length <= trainer.C) throw new Error('Текст должен быть длиннее контекста модели');
   const steps = clamp(Math.floor(options.steps || 1000), 1, 100000);
   const early = options.early !== false;
   const losses = [];
@@ -1121,7 +1122,7 @@ async function trainModel(trainer, text, options = {}, callback = () => {}) {
     const end = Math.min(steps, batch + 30);
     for (let step = batch; step < end; step++) {
       if (state.training.stop) break;
-      const loss = trainer.trainStep(text);
+      const loss = trainer.trainStep(chars);
       if (!Number.isFinite(loss)) throw new Error('Обучение вернуло NaN или Infinity');
       losses.push(loss);
       completed++;
@@ -1340,7 +1341,7 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
 const state = {
   model: null, corpus: '', settings: {}, topics: [], currentTopic: 'default',
   photoAE: null, photoMemory: null, midi: null, midiModels: {},
-  midiTab: 'melody', training: { stop: false }, syncUrl: ''
+  midiTab: 'melody', training: { stop: false }, syncUrl: '', chatBusy: false
 };
 
 // Голосовой ввод и озвучивание ответа.
@@ -1930,14 +1931,15 @@ function findCorpusAnswer(prompt) {
   const answerMatch = best.match(/(?:^|\r?\n)\s*A:\s*([\s\S]*)/i);
   return cleanAnswerText(answerMatch ? answerMatch[1] : best).slice(0, 1400);
 }
-async function generateText(prompt, server = false) {
+async function generateText(prompt, server = false, customSeed = '') {
   const answer = findCorpusAnswer(prompt);
   if (answer) return answer;
+  const seed = customSeed || makeAnswerSeed(prompt);
   if (server && state.syncUrl && state.model) {
     try {
       const res = await fetch(normalizeWorkerUrl(state.syncUrl) + '/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
-        body: JSON.stringify({ model: state.model.serialize(), seed: makeAnswerSeed(prompt), len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
+        body: JSON.stringify({ model: state.model.serialize(), seed, len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
       });
       if (res.ok) {
         const data = await res.json();
@@ -1946,7 +1948,6 @@ async function generateText(prompt, server = false) {
     } catch (error) { console.warn('Серверная генерация недоступна, использую локальную модель:', error); }
   }
   if (state.model) {
-    const seed = makeAnswerSeed(prompt);
     const generated = state.model.generate(seed, 220, Number($('#rngTemp')?.value || 0.8));
     return cleanAnswerText(generated.slice(seed.length));
   }
@@ -1998,7 +1999,16 @@ function renderChat() {
     const body = document.createElement('span'); body.textContent = msg.content; item.appendChild(body);
     if (msg.role === 'assistant') {
       const audio = document.createElement('button'); audio.className = 'btn btn-sm btn-ghost'; audio.textContent = '🔊';
+      audio.setAttribute('aria-label', 'Озвучить ответ');
       audio.addEventListener('click', () => speak(msg.content)); item.appendChild(audio);
+      const copy = document.createElement('button'); copy.className = 'btn btn-sm btn-ghost'; copy.textContent = 'Копировать';
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(msg.content);
+          toast('Ответ скопирован');
+        } catch { toast('Браузер не разрешил копирование'); }
+      });
+      item.appendChild(copy);
     }
     root.appendChild(item);
   }
@@ -2006,30 +2016,40 @@ function renderChat() {
 }
 async function saveTopics() { await saveValue('topics', state.topics); }
 async function sendChat() {
-  const input = $('#chatInput'), prompt = input.value.trim(); if (!prompt) return;
+  const input = $('#chatInput'), prompt = input.value.trim();
+  if (!prompt || state.chatBusy) return;
   const topic = getTopic(); if (!topic) return;
-  topic.messages.push({ role: 'user', content: prompt }); input.value = ''; renderChat(); await saveTopics();
-  topic.messages.push({ role: 'assistant', content: '…' }); renderChat();
+  state.chatBusy = true;
+  const sendButton = $('#btnChatSend');
+  if (sendButton) sendButton.disabled = true;
+
+  // Берём несколько последних реплик, чтобы короткие уточнения вроде
+  // «почему?» и «а как это сделать?» не теряли тему разговора.
+  const history = topic.messages.slice(-7).map(msg =>
+    (msg.role === 'assistant' ? 'A: ' : 'Q: ') + String(msg.content || '')
+  ).join('\n');
+  const chatSeed = (history ? history + '\n' : '') + makeAnswerSeed(prompt);
+
+  topic.messages.push({ role: 'user', content: prompt });
+  input.value = '';
+  renderChat();
+  await saveTopics();
+  topic.messages.push({ role: 'assistant', content: '…' });
+  renderChat();
+
   try {
-    let reply;
-    if ($('#chkServerChat').checked && state.syncUrl && state.model) {
-      try {
-        const res = await fetch(normalizeWorkerUrl(state.syncUrl) + '/api/generate', {
-          method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
-          body: JSON.stringify({ model: state.model.serialize(), seed: makeAnswerSeed(prompt), len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
-        });
-        if (!res.ok) throw new Error('HTTP ' + res.status);
-        const data = await res.json(); reply = cleanAnswerText(data.text || data.reply || 'Сервер не вернул ответ');
-      } catch (serverError) {
-        console.warn('Серверный чат недоступен, использую локальную модель:', serverError);
-        reply = await generateText(prompt, false);
-      }
-    } else reply = await generateText(prompt, false);
+    const reply = await generateText(prompt, $('#chkServerChat').checked, chatSeed);
     topic.messages[topic.messages.length - 1].content = reply;
-    renderChat(); await saveTopics(); speak(reply);
+    renderChat();
+    await saveTopics();
+    speak(reply);
   } catch (e) {
     topic.messages[topic.messages.length - 1].content = 'Ошибка: ' + e.message;
-    renderChat(); await saveTopics();
+    renderChat();
+    await saveTopics();
+  } finally {
+    state.chatBusy = false;
+    if (sendButton) sendButton.disabled = false;
   }
 }
 $('#btnChatSend')?.addEventListener('click', sendChat);
