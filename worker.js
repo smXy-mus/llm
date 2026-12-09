@@ -431,6 +431,106 @@ async function downloadSharedModel(request, env) {
   });
 }
 
+// Фоновое обучение: Cron запускает следующий небольшой пакет раз в минуту.
+// Задача хранится в KV, поэтому работа продолжается после закрытия страницы.
+async function startBackgroundTraining(request, env) {
+  const userId = userIdFrom(request);
+  if (!env.CONFIG) throw new HttpError(503, "KV Namespace CONFIG не настроен");
+  const body = await readJson(request);
+  const model = validateModel(body.model);
+  if (typeof body.text !== "string" || Array.from(body.text).length <= model.C) {
+    throw new HttpError(400, "Обучающий текст короче контекста модели");
+  }
+  if (!Number.isInteger(body.steps) || body.steps < 1 || body.steps > 1000000) {
+    throw new HttpError(400, "Количество шагов должно быть от 1 до 1000000");
+  }
+  const payload = {
+    userId, status: "running", text: body.text, steps: body.steps,
+    completed: 0, loss: null, model: body.model,
+    createdAt: Date.now(), updatedAt: Date.now()
+  };
+  const serialized = JSON.stringify(payload);
+  if (new TextEncoder().encode(serialized).byteLength > MAX_BODY) {
+    throw new HttpError(413, "Модель и корпус вместе превышают 20 МБ");
+  }
+  await env.CONFIG.put(`training:${userId}`, serialized);
+  return json({ ok: true, status: payload.status, completed: 0, total: payload.steps });
+}
+
+async function getBackgroundTraining(request, env) {
+  const userId = userIdFrom(request);
+  const raw = await env.CONFIG.get(`training:${userId}`);
+  if (!raw) throw new HttpError(404, "Фоновая задача не найдена");
+  const job = JSON.parse(raw);
+  const result = {
+    status: job.status, completed: job.completed, total: job.steps,
+    loss: job.loss, error: job.error || null, updatedAt: job.updatedAt
+  };
+  if (job.status === "completed") result.model = job.model;
+  return json(result);
+}
+
+async function cancelBackgroundTraining(request, env) {
+  const userId = userIdFrom(request);
+  const key = `training:${userId}`;
+  const raw = await env.CONFIG.get(key);
+  if (!raw) throw new HttpError(404, "Фоновая задача не найдена");
+  const job = JSON.parse(raw);
+  if (job.status === "running") {
+    job.status = "cancelled";
+    job.updatedAt = Date.now();
+    await env.CONFIG.put(key, JSON.stringify(job));
+  }
+  return json({ ok: true, status: job.status, completed: job.completed, total: job.steps });
+}
+
+async function processBackgroundTraining(env) {
+  if (!env.CONFIG) return;
+  const listed = await env.CONFIG.list({ prefix: "training:", limit: 100 });
+  const entry = listed.keys.find(item => item.name !== "training:active");
+  if (!entry) return;
+  const key = entry.name;
+  const raw = await env.CONFIG.get(key);
+  if (!raw) return;
+  let job;
+  try { job = JSON.parse(raw); } catch { return; }
+  if (!job || job.status !== "running") return;
+
+  try {
+    const model = validateModel(job.model);
+    const chars = Array.from(job.text || "");
+    if (chars.length <= model.C) throw new Error("Обучающий текст короче контекста модели");
+    const opsPerStep = model.V * model.H + model.H * model.inputSize;
+    const batchSize = Math.min(10, Math.floor(200000 / Math.max(1, opsPerStep)));
+    if (batchSize < 1) throw new Error("Модель слишком большая для одного бесплатного фонового пакета");
+    const count = Math.min(batchSize, job.steps - job.completed);
+    const tokenIndex = new Map(model.vocab.map((char, index) => [char, index]));
+    let loss = 0;
+    for (let i = 0; i < count; i++) loss += trainServerStep(model, chars, tokenIndex);
+
+    job.model = {
+      vocab: model.vocab, C: model.C, E: model.E, H: model.H,
+      Emb: Array.from(model.Emb), W1: Array.from(model.W1),
+      b1: Array.from(model.b1), W2: Array.from(model.W2), b2: Array.from(model.b2)
+    };
+    job.completed += count;
+    job.loss = loss / count;
+    job.updatedAt = Date.now();
+    if (job.completed >= job.steps) {
+      job.status = "completed";
+      await env.CONFIG.put(`snapshot:${job.userId}`, JSON.stringify({
+        model: job.model, corpus: job.text, trainedAt: Date.now()
+      }));
+    }
+    await env.CONFIG.put(key, JSON.stringify(job));
+  } catch (error) {
+    job.status = "error";
+    job.error = error && error.message ? error.message : "Ошибка фонового обучения";
+    job.updatedAt = Date.now();
+    await env.CONFIG.put(key, JSON.stringify(job));
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     try {
@@ -448,6 +548,15 @@ export default {
       }
       if (url.pathname === "/api/train" && request.method === "POST") {
         return await trainOnWorker(request);
+      }
+      if (url.pathname === "/api/train/start" && request.method === "POST") {
+        return await startBackgroundTraining(request, env);
+      }
+      if (url.pathname === "/api/train/status" && request.method === "GET") {
+        return await getBackgroundTraining(request, env);
+      }
+      if (url.pathname === "/api/train/cancel" && request.method === "POST") {
+        return await cancelBackgroundTraining(request, env);
       }
       if (url.pathname === "/api/save" && request.method === "POST") {
         return await saveSnapshot(request, env);
@@ -473,5 +582,8 @@ export default {
         : "Внутренняя ошибка сервера";
       return json({ error: message }, status);
     }
+  },
+  async scheduled(controller, env, ctx) {
+    ctx.waitUntil(processBackgroundTraining(env));
   },
 };
