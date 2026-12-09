@@ -121,6 +121,105 @@ function validateModel(model) {
   };
 }
 
+// Один шаг обучения на Worker. Ограничиваем CPU-нагрузку каждого запроса.
+function trainServerStep(m, chars, tokenIndex, learningRate = 0.025) {
+  const start = Math.floor(Math.random() * (chars.length - m.C));
+  const context = new Array(m.C);
+  for (let i = 0; i < m.C; i++) context[i] = tokenIndex.get(chars[start + i]) ?? 0;
+  const target = tokenIndex.get(chars[start + m.C]) ?? 0;
+
+  const x = new Float32Array(m.inputSize);
+  for (let c = 0; c < m.C; c++) {
+    const from = context[c] * m.E;
+    for (let e = 0; e < m.E; e++) x[c * m.E + e] = m.Emb[from + e];
+  }
+
+  const hidden = new Float32Array(m.H);
+  for (let h = 0; h < m.H; h++) {
+    let sum = m.b1[h], offset = h * m.inputSize;
+    for (let i = 0; i < m.inputSize; i++) sum += m.W1[offset + i] * x[i];
+    hidden[h] = Math.max(0, sum);
+  }
+
+  const logits = new Float64Array(m.V);
+  let maxLogit = -Infinity;
+  for (let v = 0; v < m.V; v++) {
+    let sum = m.b2[v], offset = v * m.H;
+    for (let h = 0; h < m.H; h++) sum += m.W2[offset + h] * hidden[h];
+    logits[v] = sum;
+    if (sum > maxLogit) maxLogit = sum;
+  }
+  let total = 0;
+  for (let v = 0; v < m.V; v++) {
+    logits[v] = Math.exp(logits[v] - maxLogit);
+    total += logits[v];
+  }
+  if (!Number.isFinite(total) || total <= 0) throw new HttpError(422, "Ошибка softmax при серверном обучении");
+  for (let v = 0; v < m.V; v++) logits[v] /= total;
+
+  const loss = -Math.log(Math.max(1e-8, logits[target]));
+  logits[target] -= 1;
+  const dHidden = new Float32Array(m.H);
+  for (let v = 0; v < m.V; v++) {
+    const offset = v * m.H;
+    for (let h = 0; h < m.H; h++) {
+      dHidden[h] += m.W2[offset + h] * logits[v];
+      m.W2[offset + h] -= learningRate * logits[v] * hidden[h];
+    }
+    m.b2[v] -= learningRate * logits[v];
+  }
+
+  const dX = new Float32Array(m.inputSize);
+  for (let h = 0; h < m.H; h++) {
+    const grad = hidden[h] > 0 ? dHidden[h] : 0;
+    const offset = h * m.inputSize;
+    for (let i = 0; i < m.inputSize; i++) {
+      dX[i] += m.W1[offset + i] * grad;
+      m.W1[offset + i] -= learningRate * grad * x[i];
+    }
+    m.b1[h] -= learningRate * grad;
+  }
+  for (let c = 0; c < m.C; c++) {
+    const offset = context[c] * m.E;
+    for (let e = 0; e < m.E; e++) m.Emb[offset + e] -= learningRate * dX[c * m.E + e];
+  }
+  return loss;
+}
+
+async function trainOnWorker(request) {
+  const body = await readJson(request);
+  if (!body || typeof body !== "object" || Array.isArray(body)) throw new HttpError(400, "Некорректное тело запроса");
+  const model = validateModel(body.model);
+  if (typeof body.text !== "string" || Array.from(body.text).length <= model.C) {
+    throw new HttpError(400, "Обучающий текст короче контекста модели");
+  }
+  const chars = Array.from(body.text);
+  const steps = body.steps;
+  if (!Number.isInteger(steps) || steps < 1 || steps > 10) {
+    throw new HttpError(400, "Серверный пакет должен содержать от 1 до 10 шагов");
+  }
+
+  // На бесплатном Workers лимит CPU — 10 мс на запрос.
+  // Ограничиваем пакет по размеру сети и числа операций; большие модели
+  // могут выполнять только один шаг за запрос или не поддерживаться.
+  const opsPerStep = model.V * model.H + model.H * model.inputSize;
+  const maxSteps = Math.min(10, Math.floor(200000 / Math.max(1, opsPerStep)));
+  if (maxSteps < 1 || steps > maxSteps) {
+    throw new HttpError(413, "Эта конфигурация модели слишком тяжёлая для одного бесплатного серверного пакета. Уменьши размеры модели или используй локальное обучение.");
+  }
+
+  const tokenIndex = new Map(model.vocab.map((char, index) => [char, index]));
+  let loss = 0;
+  for (let i = 0; i < steps; i++) loss += trainServerStep(model, chars, tokenIndex);
+  const result = {
+    vocab: model.vocab, C: model.C, E: model.E, H: model.H,
+    Emb: Array.from(model.Emb), W1: Array.from(model.W1),
+    b1: Array.from(model.b1), W2: Array.from(model.W2), b2: Array.from(model.b2)
+  };
+  return json({ model: result, steps, loss: loss / steps });
+}
+
+
 // Эмбеддинги → полносвязный слой с ReLU → выходной слой.
 function forward(m, context, temperature) {
   const x = new Float64Array(m.inputSize);
@@ -346,6 +445,9 @@ export default {
       }
       if (url.pathname === "/api/generate" && request.method === "POST") {
         return json(await generate(request));
+      }
+      if (url.pathname === "/api/train" && request.method === "POST") {
+        return await trainOnWorker(request);
       }
       if (url.pathname === "/api/save" && request.method === "POST") {
         return await saveSnapshot(request, env);
