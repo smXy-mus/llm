@@ -677,7 +677,7 @@
             <button id="btnStop" class="btn btn-danger" disabled>Стоп</button>
             <button id="btnResumeTrain" class="btn">Проверить фоновую задачу</button>
           </div>
-          <div id="trainStatus" class="stat-row" aria-live="polite"><span>Статус: ожидание</span><span id="trainLoss" class="stat-value">loss: —</span></div>
+          <div id="trainStatus" class="stat-row" aria-live="polite"><span id="trainStatusText">Статус: ожидание</span><span id="trainLoss" class="stat-value">loss: —</span></div>
         </div>
 
         <div class="card">
@@ -1180,7 +1180,7 @@ async function trainServerOnly(initialTrainer, text, options, callback = () => {
     body: JSON.stringify({ model: initialTrainer.serialize(), text, steps: options.steps })
   });
   await readWorkerJson(startResponse, 'Запуск фонового обучения', base + '/api/train/start');
-  setText('trainStatus', 'Задача передана Cloudflare. Можно закрыть страницу — обучение продолжится на сервере.');
+  setText('trainStatusText', 'Задача передана Cloudflare. Можно закрыть страницу — обучение продолжится на сервере.');
   return await watchBackgroundTraining(base, callback, true);
 }
 
@@ -1198,7 +1198,7 @@ async function watchBackgroundTraining(base, callback = () => {}, waitForVisibil
       // immediately when the next request reaches another data center.
       if (!visible && waitForVisibility && Date.now() < visibilityDeadline &&
           /Фоновая задача не найдена/.test(error.message)) {
-        setText('trainStatus', 'Задача создана. Ожидаю синхронизации Cloudflare KV…');
+        setText('trainStatusText', 'Задача создана. Ожидаю синхронизации Cloudflare KV…');
         await new Promise(resolve => setTimeout(resolve, 3000));
         continue;
       }
@@ -1230,14 +1230,15 @@ async function resumeBackgroundTraining() {
   $('#btnTrain').disabled = true;
   try {
     const result = await watchBackgroundTraining(base, info => {
-      setProgress($('#trainProg'), info.progress);
-      setText('trainLoss', Number.isFinite(info.loss) ? info.loss.toFixed(4) : '—');
-      setText('trainStatus', 'Cloudflare: шаг ' + info.step + ' / ' + info.total);
+      setProgress($('#trainProg'), info.progress * 100);
+      setText('trainLoss', Number.isFinite(info.loss) ? 'loss: ' + info.loss.toFixed(4) : 'loss: —');
+      const percent = Math.round(clamp(info.progress * 100, 0, 100));
+      setText('trainStatusText', 'Cloudflare: шаг ' + info.step + ' / ' + info.total + ' · ' + percent + '%');
     });
-    setText('trainStatus', result.stopped ? 'Фоновое обучение остановлено' : 'Фоновое обучение завершено — модель загружена');
+    setText('trainStatusText', result.stopped ? 'Фоновое обучение остановлено' : 'Фоновое обучение завершено — модель загружена');
     toast(result.stopped ? 'Обучение остановлено' : 'Модель получена с сервера');
   } catch (e) {
-    setText('trainStatus', 'Не удалось проверить задачу: ' + e.message);
+    setText('trainStatusText', 'Не удалось проверить задачу: ' + e.message);
     toast('Ошибка: ' + e.message);
   } finally { $('#btnTrain').disabled = false; }
 }
@@ -1838,13 +1839,14 @@ $('#btnTrain')?.addEventListener('click', async () => {
   const initialTrainer = new MiniTrainer(vocab, opts.ctx, opts.emb, opts.hid);
   state.model = initialTrainer;
   state.training.stop = false; $('#btnTrain').disabled = true; $('#btnStop').disabled = false;
-  setText('trainStatus', mode === 'hybrid' ? 'Гибридное обучение запускается…' : 'Локальное обучение…');
+  setText('trainStatusText', mode === 'hybrid' ? 'Гибридное обучение запускается…' : 'Локальное обучение…');
   setProgress($('#trainProg'), 0);
   try {
     const onProgress = info => {
-      setProgress($('#trainProg'), info.progress);
-      setText('trainLoss', Number(info.loss).toFixed(4));
-      setText('trainStatus', (info.source ? info.source + ': ' : '') + 'Шаг ' + info.step + ' / ' + opts.steps);
+      setProgress($('#trainProg'), info.progress * 100);
+      setText('trainLoss', Number.isFinite(info.loss) ? 'loss: ' + info.loss.toFixed(4) : 'loss: —');
+      const percent = Math.round(clamp(info.progress * 100, 0, 100));
+      setText('trainStatusText', (info.source ? info.source + ': ' : '') + 'Шаг ' + info.step + ' / ' + opts.steps + ' · ' + percent + '%');
     };
     const result = mode === 'server'
       ? await trainServerOnly(initialTrainer, text, opts, onProgress)
@@ -1854,15 +1856,15 @@ $('#btnTrain')?.addEventListener('click', async () => {
     await saveValue('corpus', text);
     await saveValue('textModel', state.model.serialize());
     if (mode === 'hybrid' && result.serverError) {
-      setText('trainStatus', 'Сохранена локальная часть; Cloudflare остановился: ' + result.serverError);
+      setText('trainStatusText', 'Сохранена локальная часть; Cloudflare остановился: ' + result.serverError);
       toast('Серверная часть не завершилась. Локальная модель сохранена.');
     } else {
       const label = mode === 'server' ? 'Серверное обучение' : mode === 'hybrid' ? 'Гибридное обучение' : 'Обучение';
-      setText('trainStatus', result.stopped ? 'Остановлено' : label + ' завершено');
+      setText('trainStatusText', result.stopped ? 'Остановлено' : label + ' завершено');
       toast(mode === 'server' ? 'Серверная модель сохранена' : mode === 'hybrid' ? 'Общая модель объединена и сохранена' : 'Модель сохранена');
     }
   } catch (e) {
-    console.error(e); setText('trainStatus', 'Ошибка обучения: ' + e.message); toast('Ошибка обучения: ' + e.message);
+    console.error(e); setText('trainStatusText', 'Ошибка обучения: ' + e.message); toast('Ошибка обучения: ' + e.message);
   } finally { $('#btnTrain').disabled = false; $('#btnStop').disabled = true; }
 });
 $('#btnStop')?.addEventListener('click', async () => {
@@ -1876,11 +1878,11 @@ $('#btnStop')?.addEventListener('click', async () => {
         body: '{}'
       });
       const data = await readWorkerJson(response, 'Остановка фонового обучения', base + '/api/train/cancel');
-      setText('trainStatus', data.status === 'cancelled'
+      setText('trainStatusText', data.status === 'cancelled'
         ? 'Фоновое обучение остановлено (выполнено ' + data.completed + ' из ' + data.total + ' шагов)'
         : 'Задача сейчас имеет статус: ' + data.status);
-    } catch (error) { setText('trainStatus', 'Не удалось остановить задачу: ' + error.message); }
-  } else setText('trainStatus', 'Останавливаю…');
+    } catch (error) { setText('trainStatusText', 'Не удалось остановить задачу: ' + error.message); }
+  } else setText('trainStatusText', 'Останавливаю…');
 });
 $('#btnResumeTrain')?.addEventListener('click', resumeBackgroundTraining);
 
@@ -2218,7 +2220,7 @@ $('#btnMidiTrain')?.addEventListener('click', async () => {
       const model = new MiniTrainer(midiVocab, 16, 8, 64);
       const encodedSeq = seq.map(n => String.fromCharCode(n)).join('');
       await trainModel(model, encodedSeq, { steps: 1500, ctx: 16 }, info => {
-        setProgress($('#midiProg'), info.progress); setText('midiLoss', Number(info.loss).toFixed(4));
+        setProgress($('#midiProg'), info.progress * 100); setText('midiLoss', Number(info.loss).toFixed(4));
       });
       state.midiModels[tab] = model;
     }
@@ -2275,7 +2277,7 @@ async function initApp() {
     for (const el of $$('input[type="range"]')) el.addEventListener('change', () => saveValue('settings', state.settings));
     renderMemList(); loadTopics();
     const active = await dbGet('activeTab'); if (active) activateTab(active);
-    setText('trainStatus', state.model ? 'Модель загружена' : 'Модель пока не обучена');
+    setText('trainStatusText', state.model ? 'Модель загружена' : 'Модель пока не обучена');
   } catch (e) { console.error(e); toast('Ошибка инициализации: ' + e.message); }
 }
 document.addEventListener('DOMContentLoaded', initApp);
