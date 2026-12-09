@@ -702,6 +702,16 @@
           </div>
           <input id="fileImportModel" class="hidden" type="file" accept=".json,application/json">
         </div>
+
+        <div class="card">
+          <h2 class="card-title">Общие модели</h2>
+          <p class="hint">Модели из общего каталога. Скачанная модель сохраняется на этом устройстве и повторно берётся из локального кэша.</p>
+          <button id="btnRefreshModels" class="btn btn-full">Обновить список</button>
+          <div id="sharedModelList" style="margin-top:12px">
+            <div class="empty">Нажми «Обновить список».</div>
+          </div>
+          <div id="sharedModelStatus" class="hint" aria-live="polite"></div>
+        </div>
       </section>
 
       <!-- Вкладка: чат -->
@@ -1504,6 +1514,84 @@ async function syncPull() {
 $('#btnSyncPush')?.addEventListener('click', () => syncPush());
 $('#btnSyncPull')?.addEventListener('click', syncPull);
 $('#syncUrl')?.addEventListener('change', e => { state.syncUrl = e.target.value.trim(); saveValue('syncUrl', state.syncUrl); });
+
+async function refreshSharedModels() {
+  const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+  const root = $('#sharedModelList');
+  if (!base) { setText('sharedModelStatus', 'Сначала укажи URL Worker в разделе синхронизации.'); return; }
+  root.innerHTML = '<div class="empty">Загружаю каталог…</div>';
+  try {
+    const response = await fetch(base + '/api/models');
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const data = await response.json();
+    const models = Array.isArray(data.models) ? data.models : [];
+    root.innerHTML = '';
+    if (!models.length) {
+      root.innerHTML = '<div class="empty">Каталог пока пуст. Добавь релиз модели и запись в KV models:catalog.</div>';
+      setText('sharedModelStatus', 'Каталог доступен, моделей пока нет.');
+      return;
+    }
+    for (const item of models) {
+      if (!item || typeof item.id !== 'string' || typeof item.name !== 'string') continue;
+      const row = document.createElement('div');
+      row.className = 'row between';
+      row.style.cssText = 'padding:10px 0;border-bottom:1px solid var(--border);align-items:center';
+      const info = document.createElement('div');
+      info.style.minWidth = '0';
+      const name = document.createElement('strong');
+      name.textContent = item.name;
+      const version = document.createElement('div');
+      version.className = 'hint';
+      version.textContent = item.version ? 'Версия ' + item.version : 'Общая модель';
+      info.append(name, version);
+      const button = document.createElement('button');
+      button.className = 'btn btn-sm btn-primary';
+      button.textContent = 'Установить';
+      button.addEventListener('click', () => installSharedModel(item, button));
+      row.append(info, button);
+      root.appendChild(row);
+    }
+    setText('sharedModelStatus', 'Моделей в каталоге: ' + models.length);
+  } catch (error) {
+    root.innerHTML = '<div class="empty">Не удалось загрузить каталог.</div>';
+    setText('sharedModelStatus', 'Ошибка: ' + error.message);
+  }
+}
+
+async function installSharedModel(item, button) {
+  const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+  if (!base) return;
+  const previous = button.textContent;
+  button.disabled = true;
+  button.textContent = 'Загрузка…';
+  try {
+    const cache = (await dbGet('sharedModelCache')) || {};
+    let serialized = cache[item.id]?.version === item.version ? cache[item.id].model : null;
+    if (serialized) {
+      button.textContent = 'Из кэша…';
+    } else {
+      const response = await fetch(base + '/api/models/download?id=' + encodeURIComponent(item.id));
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const packageData = await response.json();
+      if (!packageData || !packageData.model) throw new Error('В файле нет поля model');
+      serialized = packageData.model;
+      cache[item.id] = { version: item.version || '1', model: serialized, cachedAt: Date.now() };
+      await dbSet('sharedModelCache', cache);
+    }
+    const model = MiniTrainer.deserialize(serialized);
+    state.model = model;
+    await saveValue('textModel', model.serialize());
+    setText('sharedModelStatus', 'Установлена модель: ' + item.name + (cache[item.id] ? ' (локальный кэш)' : ''));
+    toast('Модель установлена');
+    button.textContent = 'Установлена';
+  } catch (error) {
+    setText('sharedModelStatus', 'Не удалось установить модель: ' + error.message);
+    button.textContent = previous;
+  } finally {
+    button.disabled = false;
+  }
+}
+$('#btnRefreshModels')?.addEventListener('click', refreshSharedModels);
 
 $('#btnSaveCorpus')?.addEventListener('click', async () => {
   state.corpus = $('#corpusInput').value; await saveValue('corpus', state.corpus); toast('Корпус сохранён');
