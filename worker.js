@@ -487,14 +487,20 @@ async function cancelBackgroundTraining(request, env) {
 async function processBackgroundTraining(env) {
   if (!env.CONFIG) return;
   const listed = await env.CONFIG.list({ prefix: "training:", limit: 100 });
-  const entry = listed.keys.find(item => item.name !== "training:active");
-  if (!entry) return;
-  const key = entry.name;
-  const raw = await env.CONFIG.get(key);
-  if (!raw) return;
-  let job;
-  try { job = JSON.parse(raw); } catch { return; }
-  if (!job || job.status !== "running") return;
+  let key = null, job = null;
+  for (const entry of listed.keys) {
+    const raw = await env.CONFIG.get(entry.name);
+    if (!raw) continue;
+    try {
+      const candidate = JSON.parse(raw);
+      if (candidate && candidate.status === "running") {
+        key = entry.name;
+        job = candidate;
+        break;
+      }
+    } catch { /* пропускаем повреждённую запись */ }
+  }
+  if (!key || !job) return;
 
   try {
     const model = validateModel(job.model);
