@@ -1152,7 +1152,7 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
   const batchSize = Math.min(10, Math.floor(200000 / Math.max(1, opsPerStep)));
   if (batchSize < 1) throw new Error('Эта конфигурация слишком большая для бесплатного серверного обучения. Уменьши контекст, embedding, скрытый слой или словарь.');
 
-  let localDone = 0, serverDone = 0, serverLoss = 0;
+  let localDone = 0, serverDone = 0, serverLoss = 0, localLoss = NaN;
   let remoteTrainer = MiniTrainer.deserialize(initialTrainer.serialize());
   const report = (loss, source) => callback({
     progress: (localDone + serverDone) / total,
@@ -1166,6 +1166,7 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
     ...options, steps: localSteps, early: false
   }, info => {
     localDone = info.step;
+    localLoss = info.loss;
     report(info.loss, 'Устройство');
   });
 
@@ -1191,7 +1192,7 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
       remoteTrainer = MiniTrainer.deserialize(data.model);
       serverDone += data.steps;
       serverLoss = data.loss;
-      report((serverLoss + (localDone ? 0 : serverLoss)) / (localDone ? 2 : 1), 'Cloudflare');
+      report(Number.isFinite(localLoss) ? (localLoss + serverLoss) * 0.5 : serverLoss, 'Cloudflare');
     }
     return { steps: serverDone, loss: serverDone ? serverLoss : NaN, stopped: state.training.stop };
   })();
