@@ -1140,6 +1140,13 @@ async function trainModel(trainer, text, options = {}, callback = () => {}) {
 }
 
 // Гибридное обучение: локальная и серверная копии стартуют с одинаковых весов.
+function normalizeWorkerUrl(value) {
+  let url = String(value || '').trim();
+  if (!url) return '';
+  if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+  return normalizeWorkerUrl(url);
+}
+
 async function readWorkerJson(response, action, requestedUrl = '') {
   const raw = await response.text();
   const contentType = response.headers.get('content-type') || 'не указан';
@@ -1164,7 +1171,7 @@ async function readWorkerJson(response, action, requestedUrl = '') {
 }
 
 async function trainServerOnly(initialTrainer, text, options, callback = () => {}) {
-  const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+  const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
   if (!base) throw new Error('Для фонового обучения укажи URL Cloudflare Worker в разделе «Синхронизация»');
   const headers = { 'Content-Type': 'application/json', 'X-User-Id': getUid() };
   const startResponse = await fetch(base + '/api/train/start', {
@@ -1201,7 +1208,7 @@ async function watchBackgroundTraining(base, callback = () => {}) {
 }
 
 async function resumeBackgroundTraining() {
-  const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+  const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
   if (!base) return toast('Сначала укажи URL Worker');
   $('#btnTrain').disabled = true;
   try {
@@ -1227,7 +1234,7 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
     return { localOnly: true, local: await trainModel(localTrainer, text, { ...options, steps: total }, callback) };
   }
 
-  const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+  const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
   if (!base) throw new Error('Для гибридного режима сначала укажи URL Cloudflare Worker в разделе «Синхронизация»');
   const opsPerStep = localTrainer.V * localTrainer.H + localTrainer.H * localTrainer.C * localTrainer.E;
   const batchSize = Math.min(10, Math.floor(200000 / Math.max(1, opsPerStep)));
@@ -1658,13 +1665,13 @@ function activateTab(name) {
 $$('.nav-btn').forEach(btn => btn.addEventListener('click', () => activateTab(btn.dataset.tab)));
 
 async function syncPush(silent = false) {
-  const url = ($('#syncUrl')?.value || state.syncUrl || '').trim();
+  const url = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
   if (!url) { if (!silent) toast('Сначала укажи URL Worker'); return false; }
   state.syncUrl = url; await saveValue('syncUrl', url);
   try {
     const payload = { corpus: state.corpus, topics: state.topics,
       photos: state.photoMemory ? state.photoMemory.serialize() : [], model: state.model ? state.model.serialize() : null };
-    const res = await fetch(url.replace(/\/$/, '') + '/api/save', { method: 'POST',
+    const res = await fetch(normalizeWorkerUrl(url) + '/api/save', { method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() }, body: JSON.stringify({ snapshot: payload }) });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     setText('syncStatus', 'Синхронизация отправлена');
@@ -1673,10 +1680,10 @@ async function syncPush(silent = false) {
   } catch (e) { setText('syncStatus', 'Ошибка: ' + e.message); if (!silent) toast('Не удалось синхронизировать'); return false; }
 }
 async function syncPull() {
-  const url = ($('#syncUrl')?.value || state.syncUrl || '').trim();
+  const url = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
   if (!url) { toast('Сначала укажи URL Worker'); return; }
   try {
-    const res = await fetch(url.replace(/\/$/, '') + '/api/load', { headers: { 'X-User-Id': getUid() } });
+    const res = await fetch(normalizeWorkerUrl(url) + '/api/load', { headers: { 'X-User-Id': getUid() } });
     if (!res.ok) throw new Error('HTTP ' + res.status);
     const data = await res.json();
     if (typeof data.corpus === 'string') {
@@ -1695,10 +1702,10 @@ async function syncPull() {
 }
 $('#btnSyncPush')?.addEventListener('click', () => syncPush());
 $('#btnSyncPull')?.addEventListener('click', syncPull);
-$('#syncUrl')?.addEventListener('change', e => { state.syncUrl = e.target.value.trim(); saveValue('syncUrl', state.syncUrl); });
+$('#syncUrl')?.addEventListener('change', e => { state.syncUrl = normalizeWorkerUrl(e.target.value); e.target.value = state.syncUrl; saveValue('syncUrl', state.syncUrl); });
 
 async function refreshSharedModels() {
-  const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+  const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
   const root = $('#sharedModelList');
   if (!base) { setText('sharedModelStatus', 'Сначала укажи URL Worker в разделе синхронизации.'); return; }
   root.innerHTML = '<div class="empty">Загружаю каталог…</div>';
@@ -1741,7 +1748,7 @@ async function refreshSharedModels() {
 }
 
 async function installSharedModel(item, button) {
-  const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+  const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
   if (!base) return;
   const previous = button.textContent;
   button.disabled = true;
@@ -1844,7 +1851,7 @@ $('#btnTrain')?.addEventListener('click', async () => {
 $('#btnStop')?.addEventListener('click', async () => {
   state.training.stop = true;
   if (($('#trainMode')?.value || 'local') === 'server') {
-    const base = ($('#syncUrl')?.value || state.syncUrl || '').trim().replace(/\/$/, '');
+    const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
     try {
       const response = await fetch(base + '/api/train/cancel', {
         method: 'POST',
@@ -1912,7 +1919,7 @@ async function generateText(prompt, server = false) {
   if (answer) return answer;
   if (server && state.syncUrl && state.model) {
     try {
-      const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
+      const res = await fetch(normalizeWorkerUrl(state.syncUrl) + '/api/generate', {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
         body: JSON.stringify({ model: state.model.serialize(), seed: makeAnswerSeed(prompt), len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
       });
@@ -1991,7 +1998,7 @@ async function sendChat() {
     let reply;
     if ($('#chkServerChat').checked && state.syncUrl && state.model) {
       try {
-        const res = await fetch(state.syncUrl.replace(/\/$/, '') + '/api/generate', {
+        const res = await fetch(normalizeWorkerUrl(state.syncUrl) + '/api/generate', {
           method: 'POST', headers: { 'Content-Type': 'application/json', 'X-User-Id': getUid() },
           body: JSON.stringify({ model: state.model.serialize(), seed: makeAnswerSeed(prompt), len: 220, temp: Number($('#rngTemp')?.value || 0.8) })
         });
@@ -2217,7 +2224,7 @@ async function initApp() {
     state.settings = (await dbGet('settings')) || {};
     state.photoAE = (await dbGet('photoModel')) ? ImageAutoencoder.deserialize(await dbGet('photoModel')) : null;
     state.photoMemory = PhotoMemory.deserialize((await dbGet('photoMemory')) || []);
-    state.syncUrl = (await dbGet('syncUrl')) || '';
+    state.syncUrl = normalizeWorkerUrl((await dbGet('syncUrl')) || '');
     state.topics = (await dbGet('topics')) || [];
     state.midiModels = {};
     const savedMidi = (await dbGet('midiModels')) || {};
