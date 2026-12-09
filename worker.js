@@ -555,17 +555,18 @@ async function processBackgroundTraining(env) {
     }
 
     job.updatedAt = Date.now();
+    const completedTextKey = job.completed >= job.steps ? job.textKey : null;
     if (job.completed >= job.steps) {
       job.status = "completed";
       await env.CONFIG.put(`snapshot:${job.userId}`, JSON.stringify({
         model: job.model, corpus, topics: [], photos: [], trainedAt: Date.now()
       }));
-      if (job.textKey) await env.CONFIG.delete(job.textKey);
       delete job.text;
     }
-    // KV checkpoint теперь содержит только меняющиеся веса и метаданные,
-    // а не повторно сериализованный корпус на каждом запуске Cron.
+    // Сначала фиксируем завершённый статус, и только потом удаляем корпус:
+    // при сбое записи статуса задача не останется running без исходного текста.
     await env.CONFIG.put(key, JSON.stringify(job));
+    if (completedTextKey) await env.CONFIG.delete(completedTextKey);
   } catch (error) {
     job.status = "error";
     job.error = error && error.message ? error.message : "Ошибка фонового обучения";
