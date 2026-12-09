@@ -1228,6 +1228,9 @@ async function resumeBackgroundTraining() {
   const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
   if (!base) return toast('Сначала укажи URL Worker');
   $('#btnTrain').disabled = true;
+  setProgress($('#trainProg'), 0);
+  setText('trainLoss', 'loss: —');
+  setText('trainStatusText', 'Проверяю фоновую задачу…');
   try {
     const result = await watchBackgroundTraining(base, info => {
       setProgress($('#trainProg'), info.progress * 100);
@@ -1839,7 +1842,8 @@ $('#btnTrain')?.addEventListener('click', async () => {
   const initialTrainer = new MiniTrainer(vocab, opts.ctx, opts.emb, opts.hid);
   state.model = initialTrainer;
   state.training.stop = false; $('#btnTrain').disabled = true; $('#btnStop').disabled = false;
-  setText('trainStatusText', mode === 'hybrid' ? 'Гибридное обучение запускается…' : 'Локальное обучение…');
+  setText('trainStatusText', mode === 'server' ? 'Запуск фонового обучения…' : mode === 'hybrid' ? 'Гибридное обучение запускается…' : 'Локальное обучение…');
+   setText('trainLoss', 'loss: —');
   setProgress($('#trainProg'), 0);
   try {
     const onProgress = info => {
