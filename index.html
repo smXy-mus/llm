@@ -1567,6 +1567,7 @@ async function installSharedModel(item, button) {
   try {
     const cache = (await dbGet('sharedModelCache')) || {};
     let serialized = cache[item.id]?.version === item.version ? cache[item.id].model : null;
+    const loadedFromCache = Boolean(serialized);
     if (serialized) {
       button.textContent = 'Из кэша…';
     } else {
@@ -1581,7 +1582,7 @@ async function installSharedModel(item, button) {
     const model = MiniTrainer.deserialize(serialized);
     state.model = model;
     await saveValue('textModel', model.serialize());
-    setText('sharedModelStatus', 'Установлена модель: ' + item.name + (cache[item.id] ? ' (локальный кэш)' : ''));
+    setText('sharedModelStatus', 'Установлена модель: ' + item.name + (loadedFromCache ? ' (из локального кэша)' : ' (скачана и сохранена в кэш)'));
     toast('Модель установлена');
     button.textContent = 'Установлена';
   } catch (error) {
