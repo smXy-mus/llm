@@ -649,6 +649,7 @@
               <input id="rngEmb" type="range" min="4" max="64" value="16">
             </div>
           </div>
+          <div id="modelParamCount" class="stat-row" aria-live="polite"><span>Параметры модели</span><span class="stat-value">Не загружена</span></div>
           <div class="row">
             <div class="slider-wrap">
               <div class="slider-head"><label for="rngHid">Скрытый слой</label><span id="lblHid">64</span></div>
@@ -1137,6 +1138,18 @@ class MiniTrainer {
 function buildVocab(text) {
   return Array.from(new Set(Array.from(String(text || '')))).join('');
 }
+function getModelParameterCount(model) {
+  if (!model) return 0;
+  return model.V * model.E + model.H * model.C * model.E + model.H + model.V * model.H + model.V;
+}
+function updateModelParameterCount() {
+  const node = $('#modelParamCount');
+  if (!node) return;
+  const count = getModelParameterCount(state.model);
+  const label = count ? count.toLocaleString('ru-RU') + ' обучаемых параметров' : 'Модель ещё не создана';
+  node.innerHTML = '<span>Размер модели</span><span class="stat-value"></span>';
+  node.querySelector('.stat-value').textContent = label;
+}
 
 // Обучение уступает управление браузеру каждые 30 шагов.
 async function trainModel(trainer, text, options = {}, callback = () => {}) {
@@ -1280,6 +1293,7 @@ async function watchBackgroundTraining(base, callback = () => {}, waitForVisibil
     if (data.status === 'completed') {
       if (!data.model) throw new Error('Сервер завершил обучение, но не вернул модель');
       state.model = MiniTrainer.deserialize(data.model);
+      updateModelParameterCount();
       await saveValue('textModel', state.model.serialize());
       return { stopped: false, steps: completed, loss: data.loss, serverOnly: true };
     }
@@ -1950,6 +1964,7 @@ $('#btnTrain')?.addEventListener('click', async () => {
         : await trainModel(state.model, text, opts, onProgress);
     await saveValue('corpus', text);
     await saveValue('textModel', state.model.serialize());
+    updateModelParameterCount();
     if (mode === 'hybrid' && result.serverError) {
       setText('trainStatusText', 'Сохранена локальная часть; Cloudflare остановился: ' + result.serverError);
       toast('Серверная часть не завершилась. Локальная модель сохранена.');
@@ -2126,8 +2141,10 @@ async function getKnowledge() {
 async function updateKnowledgeStatus() {
   try {
     const items = await getKnowledge();
+    const chats = await dbGet(CHAT_MEMORY_KEY);
     const node = $('#knowledgeStatus');
-    if (node) node.textContent = 'Локальная база знаний: ' + items.length + ' материалов. Хранится на этом устройстве.';
+    if (node) node.textContent = 'Локальная память: ' + items.length + ' интернет-материалов и ' +
+      (Array.isArray(chats) ? chats.length : 0) + ' пар диалога. Хранится на этом устройстве.';
   } catch (error) {
     const node = $('#knowledgeStatus');
     if (node) node.textContent = 'Локальная память недоступна: ' + error.message;
@@ -2219,6 +2236,7 @@ async function autoTrainKnowledge(query, item) {
     if ($('#corpusInput')) $('#corpusInput').value = state.corpus;
     await saveValue('corpus', state.corpus);
     state.model = trainer;
+    updateModelParameterCount();
     const lr = Number($('#rngLr')?.value || trainer.learningRate || 0.025);
     trainer.learningRate = lr;
     const steps = Number($('#rngAutoSteps')?.value || 80);
@@ -2232,6 +2250,7 @@ async function autoTrainKnowledge(query, item) {
         Math.round(info.progress * 100) + '% · loss ' + (Number.isFinite(info.loss) ? info.loss.toFixed(4) : '—');
     });
     await saveValue('textModel', trainer.serialize());
+    updateModelParameterCount();
     const statusText = $('#knowledgeStatus');
     if (statusText) statusText.textContent = 'Локальная память: материал сохранён. Модель дополнительно обучена (' +
       result.steps + ' шагов). Всего материалов: ' + (await getKnowledge()).length + '.';
@@ -2245,9 +2264,8 @@ async function autoTrainKnowledge(query, item) {
   }
 }
 function formatKnowledgeAnswer(item, fromInternet) {
-  const prefix = fromInternet ? 'Нашла в интернете и сохранила в локальную память.' : 'Нашла в локальной памяти.';
-  return prefix + '\n\n' + item.title + '\n' + item.text.slice(0, 2600) +
-    (item.url ? '\n\nИсточник: ' + item.url : '');
+  const prefix = fromInternet ? 'Нашла информацию в интернете и сохранила её локально.' : 'Нашла информацию в локальной памяти.';
+  return prefix + '\n\n' + item.title + '\n' + item.text.slice(0, 2600);
 }
 async function searchInternetKnowledge(query) {
   const base = normalizeWorkerUrl($('#syncUrl')?.value || state.syncUrl);
@@ -2259,7 +2277,52 @@ async function searchInternetKnowledge(query) {
   if (!Array.isArray(data.results) || !data.results.length) return null;
   return data.results[0];
 }
-async function answerWithKnowledge(query) {
+// Короткие бытовые реплики не нужно отправлять в энциклопедический поиск.
+const CHAT_MEMORY_KEY = 'chatConversationMemoryV1';
+function normalizeChatText(value) {
+  return String(value || '').toLowerCase().replace(/ё/g, 'е')
+    .replace(/[^а-яa-z0-9 ]/gi, ' ').replace(/\s+/g, ' ').trim();
+}
+function smallTalkReply(query, history = []) {
+  const q = normalizeChatText(query);
+  if (/^(привет|приветик|здравствуй|здравствуйте|хай|хелло|hello|hi|hey)( всем)?$/.test(q))
+    return 'Привет! Как настроение? Чем займёмся?';
+  if (/^(как дела|как ты|как твои дела|как поживаешь|ну как ты)$/.test(q))
+    return 'У меня всё нормально — я на связи и готова поболтать или помочь. А у тебя как?';
+  if (/^(что делаешь|чем занимаешься)$/.test(q))
+    return 'Сейчас общаюсь с тобой. Можем просто поболтать или разобраться с чем-нибудь интересным.';
+  if (/^(спасибо|спс|благодарю|пасиб)$/.test(q))
+    return 'Пожалуйста! Обращайся 🙂';
+  if (/^(пока|до свидания|увидимся|до встречи)$/.test(q))
+    return 'Пока! Хорошего дня 👋';
+  if (/^(кто ты|ты кто)$/.test(q))
+    return 'Я Mini AI — локальная компактная модель с чатом и локальной памятью.';
+  if (/^(как тебя зовут|твое имя|тебя как зовут)$/.test(q))
+    return 'Я Mini AI. А как мне обращаться к тебе?';
+  return '';
+}
+async function findLocalChatReply(query) {
+  const memory = await dbGet(CHAT_MEMORY_KEY);
+  if (!Array.isArray(memory)) return '';
+  const normalized = normalizeChatText(query);
+  const match = memory.slice().reverse().find(item => normalizeChatText(item.question) === normalized);
+  return match ? String(match.answer || '') : '';
+}
+async function saveChatExchange(question, answer) {
+  const memory = await dbGet(CHAT_MEMORY_KEY);
+  const items = Array.isArray(memory) ? memory : [];
+  const record = { question: String(question).slice(0, 1000), answer: String(answer).slice(0, 3000), savedAt: Date.now() };
+  const key = normalizeChatText(record.question);
+  const old = items.findIndex(item => normalizeChatText(item.question) === key);
+  if (old >= 0) items.splice(old, 1);
+  items.unshift(record);
+  await dbSet(CHAT_MEMORY_KEY, items.slice(0, 500));
+}
+async function answerWithKnowledge(query, history = []) {
+  const smallTalk = smallTalkReply(query, history);
+  if (smallTalk) return smallTalk;
+  const remembered = await findLocalChatReply(query);
+  if (remembered) return remembered;
   const local = await findLocalKnowledge(query);
   if (local) return formatKnowledgeAnswer(local, false);
   const online = await searchInternetKnowledge(query);
@@ -2295,7 +2358,7 @@ async function sendChat() {
     if ($('#chkAutoKnowledge')?.checked) {
       let knowledgeReply = '';
       try {
-        knowledgeReply = await answerWithKnowledge(prompt);
+        knowledgeReply = await answerWithKnowledge(prompt, topic.messages.slice(-8));
       } catch (knowledgeError) {
         console.warn('Автопоиск знаний недоступен:', knowledgeError);
         const status = $('#knowledgeStatus');
@@ -2310,6 +2373,7 @@ async function sendChat() {
       reply = await generateText(prompt, $('#chkServerChat').checked, chatSeed);
     }
     topic.messages[topic.messages.length - 1].content = reply;
+    await saveChatExchange(prompt, reply);
     renderChat();
     await saveTopics();
     speak(reply);
@@ -2323,6 +2387,7 @@ async function sendChat() {
   }
 }
 updateKnowledgeStatus();
+updateModelParameterCount();
 $('#btnClearKnowledge')?.addEventListener('click', async () => {
   if (!confirm('Удалить все сохранённые интернет-материалы с этого устройства?')) return;
   await dbSet(KNOWLEDGE_KEY, []);
