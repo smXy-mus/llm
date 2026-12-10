@@ -82,20 +82,26 @@
       const token = tf.gather(w.tokenEmb, ids).reshape([1, t, d]);
       const pos = tf.slice(w.positionEmb, [0, 0], [t, d]).expandDims(0);
       const x0 = token.add(pos);
+      // Run dense projections as rank-2 matmuls. TensorFlow.js can produce
+      // incorrectly batched gradients when a [1, T, D] tensor is multiplied
+      // directly by a rank-2 trainable weight [D, D].
+      const xFlat = x0.reshape([t, d]);
       const splitHeads = x => x.reshape([1, t, this.heads, depth]).transpose([0, 2, 1, 3]);
-      const q = splitHeads(x0.matMul(w.wq));
-      const k = splitHeads(x0.matMul(w.wk));
-      const v = splitHeads(x0.matMul(w.wv));
+      const q = splitHeads(xFlat.matMul(w.wq));
+      const k = splitHeads(xFlat.matMul(w.wk));
+      const v = splitHeads(xFlat.matMul(w.wv));
       let scores = tf.matMul(q, k, false, true).div(Math.sqrt(depth));
       const mask = [];
       for (let row = 0; row < t; row++) for (let col = 0; col < t; col++) mask.push(col <= row ? 1 : 0);
       const causal = tf.tensor4d(mask, [1, 1, t, t], 'float32').cast('bool').tile([1, this.heads, 1, 1]);
       scores = tf.where(causal, scores, tf.fill(scores.shape, -1e9));
       const attention = tf.softmax(scores, -1);
-      const attended = tf.matMul(attention, v).transpose([0, 2, 1, 3]).reshape([1, t, d]);
-      const residual1 = x0.add(attended.matMul(w.wo));
+      const attended = tf.matMul(attention, v).transpose([0, 2, 1, 3]).reshape([t, d]);
+      const projected = attended.matMul(w.wo).reshape([1, t, d]);
+      const residual1 = x0.add(projected);
       const norm1 = this._layerNorm(residual1, w.ln1g, w.ln1b);
-      const ff = tf.relu(norm1.matMul(w.w1).add(w.b1)).matMul(w.w2).add(w.b2);
+      const normFlat = norm1.reshape([t, d]);
+      const ff = tf.relu(normFlat.matMul(w.w1).add(w.b1)).matMul(w.w2).add(w.b2).reshape([1, t, d]);
       const hidden = this._layerNorm(norm1.add(ff), w.ln2g, w.ln2b);
       const last = tf.slice(hidden, [0, t - 1, 0], [1, 1, d]).reshape([d]);
       return last.reshape([1, d]).matMul(w.tokenEmb, false, true).reshape([256]);
