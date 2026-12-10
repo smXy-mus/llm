@@ -677,6 +677,16 @@
             <div class="slider-head"><label for="rngPatience">Терпение ранней остановки</label><span id="lblPatience">5</span></div>
             <input id="rngPatience" type="range" min="1" max="15" step="1" value="5">
           </div>
+          <div class="row">
+            <div class="slider-wrap">
+              <div class="slider-head"><label for="rngAutoSteps">Шаги автообучения</label><span id="lblAutoSteps">80</span></div>
+              <input id="rngAutoSteps" type="range" min="10" max="500" step="10" value="80">
+            </div>
+            <div class="slider-wrap">
+              <div class="slider-head"><label for="rngKnowledgeMatch">Порог совпадения памяти</label><span id="lblKnowledgeMatch">0.35</span></div>
+              <input id="rngKnowledgeMatch" type="range" min="0.1" max="0.8" step="0.05" value="0.35">
+            </div>
+          </div>
           <label class="field-label" for="trainMode">Режим обучения</label>
           <select id="trainMode" class="field">
             <option value="server" selected>Только сервер — Cloudflare Worker</option>
@@ -1401,7 +1411,7 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
 const state = {
   model: null, corpus: '', settings: {}, topics: [], currentTopic: 'default',
   photoAE: null, photoMemory: null, midi: null, midiModels: {},
-  midiTab: 'melody', training: { stop: false }, syncUrl: '', chatBusy: false
+  midiTab: 'melody', training: { stop: false }, syncUrl: '', chatBusy: false, autoKnowledgeTraining: false
 };
 
 // Голосовой ввод и озвучивание ответа.
@@ -2136,7 +2146,8 @@ async function findLocalKnowledge(query) {
     const score = hits / terms.length;
     if (score > bestScore) { bestScore = score; best = item; }
   }
-  return bestScore >= 0.34 ? best : null;
+  const threshold = Number($('#rngKnowledgeMatch')?.value || 0.35);
+  return bestScore >= threshold ? best : null;
 }
 async function saveKnowledge(query, result) {
   const items = await getKnowledge();
@@ -2210,7 +2221,7 @@ async function autoTrainKnowledge(query, item) {
     state.model = trainer;
     const lr = Number($('#rngLr')?.value || trainer.learningRate || 0.025);
     trainer.learningRate = lr;
-    const steps = 80;
+    const steps = Number($('#rngAutoSteps')?.value || 80);
     const status = $('#knowledgeStatus');
     if (status) status.textContent = 'Автообучение на найденном материале: 0%…';
     const result = await trainModel(trainer, sample, {
@@ -2536,6 +2547,7 @@ async function initApp() {
     bindRange('rngCtx', 'lblCtx'); bindRange('rngEmb', 'lblEmb'); bindRange('rngHid', 'lblHid');
     bindRange('rngSteps', 'lblSteps'); bindRange('rngTemp', 'lblTemp');
     bindRange('rngLr', 'lblLr'); bindRange('rngBatch', 'lblBatch'); bindRange('rngPatience', 'lblPatience');
+    bindRange('rngAutoSteps', 'lblAutoSteps'); bindRange('rngKnowledgeMatch', 'lblKnowledgeMatch');
     bindRange('rngLr', 'lblLr'); bindRange('rngBatch', 'lblBatch'); bindRange('rngPatience', 'lblPatience');
     bindRange('rngAeHid', 'lblAeHid'); bindRange('rngAeSteps', 'lblAeSteps');
     bindRange('rngHdNoise', 'lblHdNoise'); bindRange('rngHdMix', 'lblHdMix');
