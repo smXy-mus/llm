@@ -2659,7 +2659,8 @@ async function initApp() {
       const mode = document.getElementById('trainMode'); if (mode) mode.value = 'local';
       const syncInput = document.getElementById('syncUrl'); if (syncInput) syncInput.value = '';
       await saveValue('syncUrl', '');
-      await saveValue('settings', { ...(state.settings || {}), trainMode: 'local' });
+      state.settings = { ...(state.settings || {}), trainMode: 'local' };
+      await saveValue('settings', state.settings);
     }
     state.topics = (await dbGet('topics')) || [];
     state.midiModels = {};
