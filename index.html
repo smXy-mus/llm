@@ -772,6 +772,7 @@
           <div class="chat-input-row">
             <textarea id="chatInput" class="field" rows="1" placeholder="Напиши сообщение..."></textarea>
             <button id="btnChatMic" class="btn" aria-label="Голосовой ввод">🎙️</button>
+            <button id="btnChatLocal" class="btn" aria-label="Ответить без Википедии" title="Ответить без поиска по Википедии">💬</button>
             <button id="btnChatSend" class="btn btn-primary" aria-label="Отправить">➤</button>
           </div>
           <label class="check-row"><input id="chkServerChat" type="checkbox"> 🌐 Ответы с сервера</label>
@@ -2328,17 +2329,23 @@ function normalizeChatText(value) {
 }
 function smallTalkReply(query, history = []) {
   const q = normalizeChatText(query);
-  const greeting = /^(привет|приветик|здравствуй|здравствуйте|хай|хелло|hello|hi|hey|доброе утро|добрый день|добрый вечер)( всем)?/;
-  const asksHow = /(как дела|как ты|как твои дела|как поживаешь|ну как ты)/;
-  // Сочетания приветствия и вопроса о делах тоже считаем обычной беседой.
+  const greeting = /^(привет|приветик|здравствуй|здравствуйте|хай|хелло|hello|hi|hey|доброе утро|добрый день|добрый вечер)( всем)?\\b?/;
+  const asksHow = /\\b(как дела|как ты|как твои дела|как поживаешь|ну как ты|как настроение|как жизнь)\\b/;
+  const asksDoing = /\\b(что делаешь|чем занимаешься|что сейчас делаешь|чем сейчас занят|чем сейчас занята)\\b/;
   if (greeting.test(q) && asksHow.test(q))
     return 'Привет! У меня всё нормально — я на связи и готова поболтать или помочь. А у тебя как настроение?';
+  if (greeting.test(q) && asksDoing.test(q))
+    return 'Привет! Сейчас общаюсь с тобой 🙂 А ты чем занят?';
   if (/^(привет|приветик|здравствуй|здравствуйте|хай|хелло|hello|hi|hey|доброе утро|добрый день|добрый вечер)( всем)?$/.test(q))
     return 'Привет! Как настроение? Чем займёмся?';
-  if (/^(как дела|как ты|как твои дела|как поживаешь|ну как ты)$/.test(q))
+  if (asksHow.test(q))
     return 'У меня всё нормально — я на связи и готова поболтать или помочь. А у тебя как?';
-  if (/^(что делаешь|чем занимаешься)$/.test(q))
+  if (asksDoing.test(q))
     return 'Сейчас общаюсь с тобой. Можем просто поболтать или разобраться с чем-нибудь интересным.';
+  if (/^(что нового|ну что нового|как жизнь|ты тут|есть кто|ау)$/.test(q))
+    return 'Я здесь 🙂 Готова пообщаться. Что у тебя нового?';
+  if (/^(расскажи о себе|расскажи что нибудь о себе)$/.test(q))
+    return 'Я Mini AI. Умею общаться по простым сценариям, работать с локальной памятью и помогать с информацией. Пока я не такая разговорчивая, как большие языковые модели, но могу поддержать беседу.';
   if (/^(спасибо|спс|благодарю|пасиб)$/.test(q))
     return 'Пожалуйста! Обращайся 🙂';
   if (/^(пока|до свидания|увидимся|до встречи)$/.test(q))
@@ -2380,7 +2387,7 @@ async function answerWithKnowledge(query, history = []) {
   if (saved?.isNew) await autoTrainKnowledge(query, online);
   return formatKnowledgeAnswer(online, true);
 }
-async function sendChat() {
+async function sendChat(options = {}) {
   const input = $('#chatInput'), prompt = input.value.trim();
   if (!prompt || state.chatBusy) return;
   const topic = getTopic(); if (!topic) return;
@@ -2407,7 +2414,7 @@ async function sendChat() {
     const conversationalReply = smallTalkReply(prompt, topic.messages.slice(-8)) || await findLocalChatReply(prompt);
     if (conversationalReply) {
       reply = conversationalReply;
-    } else if ($('#chkAutoKnowledge')?.checked) {
+    } else if (!options.skipKnowledge && $('#chkAutoKnowledge')?.checked) {
       let knowledgeReply = '';
       try {
         knowledgeReply = await answerWithKnowledge(prompt, topic.messages.slice(-8));
@@ -2446,7 +2453,8 @@ $('#btnClearKnowledge')?.addEventListener('click', async () => {
   await updateKnowledgeStatus();
   toast('Локальная база знаний очищена');
 });
-$('#btnChatSend')?.addEventListener('click', sendChat);
+$('#btnChatSend')?.addEventListener('click', () => sendChat());
+$('#btnChatLocal')?.addEventListener('click', () => sendChat({ skipKnowledge: true }));
 $('#chatInput')?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
 $('#btnChatMic')?.addEventListener('click', () => startVoice(t => { $('#chatInput').value = t; sendChat(); }));
 $('#topicSelect')?.addEventListener('change', e => { state.currentTopic = e.target.value; renderChat(); saveTopics(); });
