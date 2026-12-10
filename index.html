@@ -1228,9 +1228,11 @@ function updateModelParameterCount() {
     preview.querySelector('.stat-value').textContent = estimate.toLocaleString('ru-RU') + ' параметров (оценка)';
   }
   const chatStatus = $('#chatModelStatus');
-  if (chatStatus) chatStatus.textContent = state.model
-    ? 'Локальная модель · ' + getModelParameterCount(state.model).toLocaleString('ru-RU') + ' параметров'
-    : 'Модель не обучена — сначала добавь корпус и нажми «Обучить»';
+  if (chatStatus) chatStatus.textContent = $('#chkUseTransformer')?.checked && state.transformer
+    ? 'Transformer · ' + state.transformer.parameterCount().toLocaleString('ru-RU') + ' параметров'
+    : state.model
+      ? 'Локальная модель · ' + getModelParameterCount(state.model).toLocaleString('ru-RU') + ' параметров'
+      : 'Модель не обучена — сначала добавь корпус и нажми «Обучить»';
 }
 
 // Обучение уступает управление браузеру каждые 30 шагов.
@@ -2117,6 +2119,7 @@ function updateTransformerEstimate() {
   } catch (error) { node.querySelector('.stat-value').textContent = error.message; }
 }
 ['tfContext','tfEmbedding','tfHeads','tfFeedForward'].forEach(id => $('#' + id)?.addEventListener('change', updateTransformerEstimate));
+$('#chkUseTransformer')?.addEventListener('change', updateModelParameterCount);
 updateTransformerEstimate();
 
 $('#btnTrainTransformer')?.addEventListener('click', async () => {
