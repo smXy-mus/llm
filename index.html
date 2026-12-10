@@ -2355,7 +2355,10 @@ async function sendChat() {
     topic.messages.push({ role: 'assistant', content: '…' });
     renderChat();
     let reply;
-    if ($('#chkAutoKnowledge')?.checked) {
+    const conversationalReply = smallTalkReply(prompt, topic.messages.slice(-8)) || await findLocalChatReply(prompt);
+    if (conversationalReply) {
+      reply = conversationalReply;
+    } else if ($('#chkAutoKnowledge')?.checked) {
       let knowledgeReply = '';
       try {
         knowledgeReply = await answerWithKnowledge(prompt, topic.messages.slice(-8));
