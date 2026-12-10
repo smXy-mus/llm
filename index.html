@@ -2317,6 +2317,7 @@ async function saveChatExchange(question, answer) {
   if (old >= 0) items.splice(old, 1);
   items.unshift(record);
   await dbSet(CHAT_MEMORY_KEY, items.slice(0, 500));
+  await updateKnowledgeStatus();
 }
 async function answerWithKnowledge(query, history = []) {
   const smallTalk = smallTalkReply(query, history);
@@ -2602,6 +2603,7 @@ async function initApp() {
     db = await openDB();
     state.corpus = (await dbGet('corpus')) || '';
     state.model = (await dbGet('textModel')) ? MiniTrainer.deserialize(await dbGet('textModel')) : null;
+    updateModelParameterCount();
     state.settings = (await dbGet('settings')) || {};
     state.photoAE = (await dbGet('photoModel')) ? ImageAutoencoder.deserialize(await dbGet('photoModel')) : null;
     state.photoMemory = PhotoMemory.deserialize((await dbGet('photoMemory')) || []);
