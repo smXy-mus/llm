@@ -254,6 +254,10 @@ async function trainOnWorker(request) {
   }
   const chars = Array.from(body.text);
   const steps = body.steps;
+  const learningRate = Number(body.learningRate ?? body.model.learningRate ?? 0.025);
+  if (!Number.isFinite(learningRate) || learningRate < 0.00001 || learningRate > 0.2) {
+    throw new HttpError(400, "learningRate должен быть от 0.00001 до 0.2");
+  }
   if (!Number.isInteger(steps) || steps < 1 || steps > 10) {
     throw new HttpError(400, "Серверный пакет должен содержать от 1 до 10 шагов");
   }
@@ -269,9 +273,10 @@ async function trainOnWorker(request) {
 
   const tokenIndex = new Map(model.vocab.map((char, index) => [char, index]));
   let loss = 0;
-  for (let i = 0; i < steps; i++) loss += trainServerStep(model, chars, tokenIndex);
+  for (let i = 0; i < steps; i++) loss += trainServerStep(model, chars, tokenIndex, learningRate);
   const result = {
     vocab: model.vocab, C: model.C, E: model.E, H: model.H,
+    learningRate,
     Emb: Array.from(model.Emb), W1: Array.from(model.W1),
     b1: Array.from(model.b1), W2: Array.from(model.W2), b2: Array.from(model.b2)
   };
@@ -506,6 +511,10 @@ async function startBackgroundTraining(request, env) {
   if (!Number.isInteger(body.steps) || body.steps < 1 || body.steps > 1000000) {
     throw new HttpError(400, "Количество шагов должно быть от 1 до 1000000");
   }
+  const learningRate = Number(body.learningRate ?? body.model.learningRate ?? 0.025);
+  if (!Number.isFinite(learningRate) || learningRate < 0.00001 || learningRate > 0.2) {
+    throw new HttpError(400, "learningRate должен быть от 0.00001 до 0.2");
+  }
 
   const jobKey = `training:${userId}`;
   const existingRaw = await env.CONFIG.get(jobKey, { cacheTtl: 30 });
@@ -529,7 +538,7 @@ async function startBackgroundTraining(request, env) {
 
   const now = Date.now();
   const payload = {
-    userId, status: "running", textKey, steps: body.steps,
+    userId, status: "running", textKey, steps: body.steps, learningRate,
     completed: 0, loss: null, model: body.model,
     createdAt: now, updatedAt: now
   };
@@ -619,7 +628,7 @@ async function processBackgroundTraining(env) {
     // Даже маленькие модели не занимают весь лимит: прекращаем пакет
     // примерно через 4 мс вычислений, чтобы оставить запас до лимита Cron.
     while (count < Math.min(maxBatch, remaining)) {
-      loss += trainServerStep(model, chars, tokenIndex);
+      loss += trainServerStep(model, chars, tokenIndex, Number(job.learningRate) || 0.025);
       count++;
       if (performance.now() - sliceStarted >= 4) break;
     }
@@ -627,6 +636,7 @@ async function processBackgroundTraining(env) {
     if (count > 0) {
       job.model = {
         vocab: model.vocab, C: model.C, E: model.E, H: model.H,
+        learningRate: Number(job.learningRate) || 0.025,
         Emb: Array.from(model.Emb), W1: Array.from(model.W1),
         b1: Array.from(model.b1), W2: Array.from(model.W2), b2: Array.from(model.b2)
       };
