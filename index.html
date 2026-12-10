@@ -753,6 +753,10 @@
               <select id="tfFeedForward" class="field"><option value="32">32</option><option value="64" selected>64</option><option value="96">96</option><option value="128">128</option></select>
             </div>
           </div>
+          <div class="slider-wrap">
+            <label class="field-label" for="tfSteps">Шаги обучения Transformer</label>
+            <select id="tfSteps" class="field"><option value="100">100</option><option value="300" selected>300</option><option value="500">500</option><option value="1000">1000</option></select>
+          </div>
           <div id="transformerParamCount" class="stat-row"><span>Параметры Transformer</span><span class="stat-value">—</span></div>
           <div class="progress"><span id="transformerProgress"></span></div>
           <div class="row wrap" style="margin-top:10px">
@@ -2126,7 +2130,7 @@ $('#btnTrainTransformer')?.addEventListener('click', async () => {
   const corpus = $('#corpusInput')?.value?.trim() || state.corpus || '';
   if (new TextEncoder().encode(corpus).length < 40) return toast('Добавь корпус хотя бы на 40 байт');
   const config = transformerConfigFromUI();
-  const steps = Math.max(1, Math.min(10000, Number($('#rngSteps')?.value || 300)));
+  const steps = Math.max(1, Math.min(10000, Number($('#tfSteps')?.value || 300)));
   const button = $('#btnTrainTransformer'), stop = $('#btnStopTransformer');
   button.disabled = true; stop.disabled = false;
   state.transformerTrainingStop = false;
