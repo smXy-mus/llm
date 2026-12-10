@@ -102,7 +102,7 @@
 
     trainStep(text) {
       if (!this.tf || !this.vars.length) throw new Error('Сначала инициализируй Transformer');
-      const bytes = bytesOf(text);
+      const bytes = text instanceof Uint8Array || Array.isArray(text) ? text : bytesOf(text);
       if (bytes.length <= this.C) throw new Error('Корпус должен быть длиннее контекста в байтах');
       const start = Math.floor(Math.random() * (bytes.length - this.C));
       const input = bytes.slice(start, start + this.C);
@@ -124,10 +124,12 @@
     async train(text, steps, onProgress = () => {}, shouldStop = () => false) {
       await this.initialize();
       const total = Math.max(1, Math.min(1000000, Math.floor(steps || 1)));
+      const encodedCorpus = new Uint8Array(bytesOf(text));
+      if (encodedCorpus.length <= this.C) throw new Error('Корпус должен быть длиннее контекста в байтах');
       let loss = NaN, completed = 0;
       for (let i = 0; i < total; i++) {
         if (shouldStop()) break;
-        loss = this.trainStep(text);
+        loss = this.trainStep(encodedCorpus);
         completed++;
         if (completed % 10 === 0 || completed === total) {
           await onProgress({ step: completed, total, progress: completed / total, loss });
