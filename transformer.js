@@ -54,6 +54,7 @@
       const init = (name, shape, scale) => {
         const initial = scale === 'ones' ? tf.ones(shape) : scale === 'zeros' ? tf.zeros(shape) : tf.randomNormal(shape, 0, scale || 0.02);
         const value = tf.variable(initial, true, 'mai_' + name + '_' + Math.random().toString(36).slice(2));
+        initial.dispose();
         this.weights[name] = value;
         this.vars.push(value);
         return value;
@@ -97,7 +98,7 @@
       const ff = tf.relu(norm1.matMul(w.w1).add(w.b1)).matMul(w.w2).add(w.b2);
       const hidden = this._layerNorm(norm1.add(ff), w.ln2g, w.ln2b);
       const last = tf.slice(hidden, [0, t - 1, 0], [1, 1, d]).reshape([d]);
-      return last.matMul(w.tokenEmb, false, true);
+      return last.reshape([1, d]).matMul(w.tokenEmb, false, true).reshape([256]);
     }
 
     trainStep(text) {
