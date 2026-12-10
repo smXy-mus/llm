@@ -47,3 +47,23 @@ KV ограничивает размер одного значения; Worker �
 ## Важное замечание о доступе
 
 Сейчас `X-User-Id` — только ключ пространства данных, а не аутентификация. Не храни приватные данные без дополнительной защиты (например, Cloudflare Access или проверка секретного токена).
+
+
+## Экспериментальный Transformer v1
+
+В размещённой браузерной версии добавлен отдельный decoder-only Transformer:
+- UTF-8 byte tokenizer (фиксированный словарь из 256 байтов);
+- causal multi-head self-attention, residual connections, LayerNorm и feed-forward блок;
+- обучение next-byte prediction с Cross Entropy и Adam;
+- обучение и генерация выполняются в браузере пользователя через TensorFlow.js (WebGL, с CPU fallback);
+- веса хранятся отдельно в IndexedDB как `transformerModelV1`, есть отдельные экспорт и импорт JSON.
+
+**Роль Cloudflare:** Pages раздаёт `index.html` и `transformer.js`, существующий Worker продолжает обслуживать старое API и синхронизацию прежней символьной модели. Transformer не отправляет обучающие градиенты в Worker: лимит CPU Cloudflare Workers делает это неподходящим местом для длительного обучения. Облачная синхронизация и общий каталог Transformer-моделей пока не подключены.
+
+Для первой проверки на телефоне используй контекст 16–32, embedding 16–32, 2–4 heads и 100–300 шагов. TensorFlow.js загружается с jsDelivr при первом запуске, поэтому для первоначальной загрузки модуля нужен интернет. Отдельная скачанная HTML-копия пока не включает `transformer.js`; Transformer доступен на размещённой версии Pages.
+
+Это небольшой экспериментальный byte-level Transformer, а не BPE-модель и не полноценный крупный чат-бот. Качество зависит от объёма и чистоты корпуса. Старые веса MiniTrainer не преобразуются в Transformer.
+
+### Проверки
+
+Запуск локальных smoke tests: `node --test tests/transformer.test.cjs`.
