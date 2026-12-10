@@ -734,6 +734,8 @@
             <button id="btnExportModel" class="btn btn-primary btn-full">Экспорт</button>
             <button id="btnImportModel" class="btn btn-full">Импорт</button>
           </div>
+          <button id="btnDownloadOffline" class="btn btn-full" style="margin-top:10px">⬇ Скачать автономный HTML</button>
+          <p class="hint">Скачает эту же Mini AI одним файлом. В автономной копии обучение и память будут работать на устройстве, без сервера.</p>
           <input id="fileImportModel" class="hidden" type="file" accept=".json,application/json">
         </div>
 
@@ -1748,6 +1750,47 @@ function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob), a = document.createElement('a');
   a.href = url; a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(url), 1500);
 }
+function downloadOfflineHtml() {
+  const copy = document.documentElement.cloneNode(true);
+  copy.dataset.offlineOnly = 'true';
+  // Сохраняем текущие значения полей, чтобы файл открывался в локальном режиме.
+  const originals = document.querySelectorAll('input, textarea, select');
+  const copies = copy.querySelectorAll('input, textarea, select');
+  originals.forEach((source, index) => {
+    const target = copies[index];
+    if (!target) return;
+    if (source.tagName === 'TEXTAREA') target.textContent = source.value;
+    else if (source.tagName === 'SELECT') {
+      Array.from(target.options).forEach((option, i) => {
+        option.selected = source.options[i]?.selected || false;
+        if (option.selected) option.setAttribute('selected', '');
+        else option.removeAttribute('selected');
+      });
+    } else if (source.type === 'checkbox' || source.type === 'radio') {
+      target.checked = source.checked;
+      if (source.checked) target.setAttribute('checked', '');
+      else target.removeAttribute('checked');
+    } else {
+      target.value = source.value;
+      target.setAttribute('value', source.value);
+    }
+  });
+  ['chkServerGen', 'chkServerChat', 'chkAutoKnowledge', 'chkAutoTrainKnowledge', 'chkBackgroundTrain'].forEach(id => {
+    const el = copy.querySelector('#' + id);
+    if (el) { el.checked = false; el.removeAttribute('checked'); }
+  });
+  const mode = copy.querySelector('#trainMode');
+  if (mode) { mode.value = 'local'; Array.from(mode.options).forEach(o => {
+    if (o.value === 'local') o.setAttribute('selected', '');
+    else o.removeAttribute('selected');
+  }); }
+  const sync = copy.querySelector('#syncUrl');
+  if (sync) { sync.value = ''; sync.setAttribute('value', ''); }
+  const html = '<!DOCTYPE html>\n' + copy.outerHTML;
+  downloadBlob(new Blob([html], { type: 'text/html;charset=utf-8' }), 'Mini-AI-Offline.html');
+  toast('Автономная HTML-копия скачивается');
+}
+$('#btnDownloadOffline')?.addEventListener('click', downloadOfflineHtml);
 function getUid() {
   let id = localStorage.getItem('miniai_uid');
   if (!id) { id = crypto.randomUUID ? crypto.randomUUID() : 'u-' + Date.now() + '-' + Math.random().toString(36).slice(2); localStorage.setItem('miniai_uid', id); }
@@ -2607,7 +2650,17 @@ async function initApp() {
     state.settings = (await dbGet('settings')) || {};
     state.photoAE = (await dbGet('photoModel')) ? ImageAutoencoder.deserialize(await dbGet('photoModel')) : null;
     state.photoMemory = PhotoMemory.deserialize((await dbGet('photoMemory')) || []);
-    state.syncUrl = normalizeWorkerUrl((await dbGet('syncUrl')) || 'https://mini-ai.topsitop681.workers.dev');
+    const offlineOnly = document.documentElement.dataset.offlineOnly === 'true';
+    state.syncUrl = offlineOnly ? '' : normalizeWorkerUrl((await dbGet('syncUrl')) || 'https://mini-ai.topsitop681.workers.dev');
+    if (offlineOnly) {
+      ['chkServerGen', 'chkServerChat', 'chkAutoKnowledge', 'chkAutoTrainKnowledge', 'chkBackgroundTrain'].forEach(id => {
+        const el = document.getElementById(id); if (el) el.checked = false;
+      });
+      const mode = document.getElementById('trainMode'); if (mode) mode.value = 'local';
+      const syncInput = document.getElementById('syncUrl'); if (syncInput) syncInput.value = '';
+      await saveValue('syncUrl', '');
+      await saveValue('settings', { ...(state.settings || {}), trainMode: 'local' });
+    }
     state.topics = (await dbGet('topics')) || [];
     state.midiModels = {};
     const savedMidi = (await dbGet('midiModels')) || {};
