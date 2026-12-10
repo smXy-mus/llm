@@ -2339,19 +2339,25 @@ function smallTalkReply(query, history = []) {
 
   const greeting = /^(привет|приветик|здравствуй|здравствуйте|хай|хелло|hello|hi|hey|доброе утро|добрый день|добрый вечер)(?: всем)?(?:\s|$)/;
   const asksHow = /(?:^|\s)(как дела|как ты|как твои дела|как поживаешь|ну как ты|как настроение|как жизнь)(?:\s|$)/;
-  const asksDoing = /(?:^|\s)(что делаешь|чем занимаешься|что сейчас делаешь|чем сейчас занят|чем сейчас занята|что творишь)(?:\s|$)/;
+  const asksDoing = /(?:^|\s)(?:(?:что|чем)(?: ты)?(?: сейчас| сегодня| вообще)? (?:делаешь|занимаешься|занимался|занималась|занят|занята|творишь)|что делаешь|чем занимаешься)(?:\s|$)/;
 
   if (greeting.test(q) && asksHow.test(q))
     return 'Привет! У меня всё нормально — я на связи и готова поболтать. А у тебя как дела?';
   if (greeting.test(q) && asksDoing.test(q))
     return 'Привет! Сейчас общаюсь с тобой 🙂 А ты чем занимаешься?';
   if (greeting.test(q))
-    return 'Привет! Радa тебя видеть в чате 🙂 Как настроение?';
+    return 'Привет! Рада тебя видеть в чате 🙂 Как настроение?';
 
   if (asksHow.test(q))
     return 'У меня всё хорошо — я здесь и готова общаться. А у тебя как?';
   if (asksDoing.test(q))
     return 'Сейчас отвечаю тебе и поддерживаю разговор 🙂 А ты чем занят?';
+  if (has(/^(как прошел день|как прошел твой день|как прошла неделя|как выходные)$/))
+    return 'У меня всё спокойно — я здесь и общаюсь с тобой. А у тебя как прошёл день?';
+  if (has(/^(ты настоящий|ты живой|ты человек|ты робот|ты бот)$/))
+    return 'Я программа, не человек 🙂 Но могу поддерживать диалог и помогать с разными задачами.';
+  if (has(/^(что любишь|что тебе нравится|какая твоя любимая музыка|какую музыку любишь)$/))
+    return 'У меня нет собственных вкусов, как у человека, но я могу обсудить почти любой музыкальный жанр. А что слушаешь ты?';
   if (has(/^(что нового|ну что нового|есть новости|как жизнь|ты тут|есть кто|ау)$/))
     return 'Я здесь 🙂 Новостей у меня своих нет, зато могу послушать твои. Что нового у тебя?';
 
@@ -2384,17 +2390,17 @@ function smallTalkReply(query, history = []) {
       ? 'Если опираться на то, что ты написал: тут есть над чем подумать. Можешь уточнить, какую часть ситуации хочешь разобрать?'
       : 'Могу попробовать разобраться. О чём именно спрашиваешь?';
 
-  if (has(/^(спасибо|спс|благодарю|пасиб|спасибо тебе)$/))
-    return 'Пожалуйста! Радa помочь 🙂';
+  if (has(/^(спасибо|спс|благодарю|пасиб)(?:\s|$)/))
+    return 'Пожалуйста! Рада помочь 🙂';
   if (has(/^(извини|прости|сорян|сори)$/))
     return 'Всё нормально, не переживай 🙂';
-  if (has(/^(пока|до свидания|увидимся|до встречи|я пошел|я пошла)$/))
+  if (has(/^(пока|до свидания|увидимся|до встречи|я пошел|я пошла|мне пора)(?:\s|$)/))
     return 'Пока! Хорошего дня и удачи 👋';
-  if (has(/^(да|ага|угу|точно|именно)$/))
+  if (has(/^(да|ага|угу|точно|именно)(?:\s|$)/))
     return previousAssistant
       ? 'Поняла 🙂 Продолжим. Что ещё хочешь обсудить?'
       : 'Хорошо 🙂';
-  if (has(/^(нет|неа|не)$/))
+  if (has(/^(нет|неа|не)(?:\s|$)/))
     return previousAssistant
       ? 'Поняла, тогда не будем на этом настаивать. Что бы ты хотел вместо этого?'
       : 'Хорошо, учту 🙂';
@@ -2483,9 +2489,11 @@ async function sendChat(options = {}) {
           ? 'Я пока не совсем уловила мысль. Можешь немного подробнее объяснить, что имеешь в виду?'
           : 'Я пока не знаю, что ответить на это. Расскажи чуть подробнее — попробуем разобраться вместе.';
       }
-    } else if (conversationalReply || await findLocalChatReply(prompt)) {
-      reply = conversationalReply || await findLocalChatReply(prompt);
-    } else if (!options.skipKnowledge && $('#chkAutoKnowledge')?.checked) {
+    } else {
+      const rememberedReply = await findLocalChatReply(prompt);
+      if (conversationalReply || rememberedReply) {
+        reply = conversationalReply || rememberedReply;
+      } else if (!options.skipKnowledge && $('#chkAutoKnowledge')?.checked) {
       let knowledgeReply = '';
       try {
         knowledgeReply = await answerWithKnowledge(prompt, topic.messages.slice(-8));
@@ -2499,8 +2507,9 @@ async function sendChat(options = {}) {
         const status = $('#knowledgeStatus');
         if (status) status.textContent = 'Подходящих материалов не найдено. Ответ сформирован моделью.';
       }
-    } else {
-      reply = await generateText(prompt, $('#chkServerChat').checked, chatSeed);
+      } else {
+        reply = await generateText(prompt, $('#chkServerChat').checked, chatSeed);
+      }
     }
     topic.messages[topic.messages.length - 1].content = reply;
     await saveChatExchange(prompt, reply);
