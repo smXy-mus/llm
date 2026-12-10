@@ -731,6 +731,45 @@
         </div>
 
         <div class="card">
+          <h2 class="card-title">Новая языковая модель — Transformer</h2>
+          <p class="hint">Настоящий decoder-only Transformer с causal self-attention. Токенизация UTF-8 bytes (256 токенов). Обучение идёт в браузере на устройстве через TensorFlow.js; Cloudflare Worker не выполняет тяжёлые вычисления.</p>
+          <div class="row">
+            <div class="slider-wrap">
+              <label class="field-label" for="tfContext">Контекст</label>
+              <select id="tfContext" class="field"><option value="16">16</option><option value="32" selected>32</option><option value="64">64</option></select>
+            </div>
+            <div class="slider-wrap">
+              <label class="field-label" for="tfEmbedding">Embedding</label>
+              <select id="tfEmbedding" class="field"><option value="16">16</option><option value="32" selected>32</option><option value="48">48</option><option value="64">64</option></select>
+            </div>
+          </div>
+          <div class="row">
+            <div class="slider-wrap">
+              <label class="field-label" for="tfHeads">Attention heads</label>
+              <select id="tfHeads" class="field"><option value="2">2</option><option value="4" selected>4</option><option value="8">8</option></select>
+            </div>
+            <div class="slider-wrap">
+              <label class="field-label" for="tfFeedForward">Feed-forward</label>
+              <select id="tfFeedForward" class="field"><option value="32">32</option><option value="64" selected>64</option><option value="96">96</option><option value="128">128</option></select>
+            </div>
+          </div>
+          <div id="transformerParamCount" class="stat-row"><span>Параметры Transformer</span><span class="stat-value">—</span></div>
+          <div class="progress"><span id="transformerProgress"></span></div>
+          <div class="row wrap" style="margin-top:10px">
+            <button id="btnTrainTransformer" class="btn btn-primary">Обучить Transformer</button>
+            <button id="btnStopTransformer" class="btn btn-danger" disabled>Стоп</button>
+          </div>
+          <div id="transformerStatus" class="hint" aria-live="polite">Transformer ещё не создан.</div>
+          <div class="row wrap">
+            <button id="btnExportTransformer" class="btn btn-sm">Экспорт Transformer</button>
+            <button id="btnImportTransformer" class="btn btn-sm">Импорт Transformer</button>
+            <input id="fileImportTransformer" class="hidden" type="file" accept=".json,application/json">
+          </div>
+          <label class="check-row"><input id="chkUseTransformer" type="checkbox"> Использовать Transformer для локальной генерации и чата</label>
+          <p class="hint">Это небольшая экспериментальная модель для проверки обучения с нуля, а не готовый большой чат-бот. На телефоне начни с 16–32 контекста и 16–32 embedding. Для первой проверки хватит 100–300 шагов.</p>
+        </div>
+
+        <div class="card">
           <h2 class="card-title">Генерация</h2>
           <div class="row">
             <input id="genPrompt" class="field" type="text" placeholder="Начало текста...">
@@ -951,6 +990,7 @@
 
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 
+  <script src="./transformer.js"></script>
   <!-- СКРИПТ 1: утилиты + IndexedDB + MiniTrainer -->
   <script>
 /* СКРИПТ 1: утилиты + IndexedDB + MiniTrainer */
@@ -1465,7 +1505,7 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
 
 // Общее состояние приложения.
 const state = {
-  model: null, corpus: '', settings: {}, topics: [], currentTopic: 'default',
+  model: null, transformer: null, transformerTrainingStop: false, corpus: '', settings: {}, topics: [], currentTopic: 'default',
   photoAE: null, photoMemory: null, midi: null, midiModels: {},
   midiTab: 'melody', training: { stop: false }, syncUrl: '', chatBusy: false, autoKnowledgeTraining: false
 };
@@ -2060,6 +2100,86 @@ $('#btnTrain')?.addEventListener('click', async () => {
     console.error(e); setText('trainStatusText', 'Ошибка обучения: ' + e.message); toast('Ошибка обучения: ' + e.message);
   } finally { $('#btnTrain').disabled = false; $('#btnStop').disabled = true; }
 });
+function transformerConfigFromUI() {
+  return {
+    context: Number($('#tfContext')?.value || 32),
+    embedding: Number($('#tfEmbedding')?.value || 32),
+    heads: Number($('#tfHeads')?.value || 4),
+    feedForward: Number($('#tfFeedForward')?.value || 64)
+  };
+}
+function updateTransformerEstimate() {
+  const node = $('#transformerParamCount');
+  if (!node || !window.MiniAITransformer) return;
+  try {
+    node.innerHTML = '<span>Параметры Transformer</span><span class="stat-value"></span>';
+    node.querySelector('.stat-value').textContent = MiniAITransformer.estimateParameters(transformerConfigFromUI()).toLocaleString('ru-RU');
+  } catch (error) { node.querySelector('.stat-value').textContent = error.message; }
+}
+['tfContext','tfEmbedding','tfHeads','tfFeedForward'].forEach(id => $('#' + id)?.addEventListener('change', updateTransformerEstimate));
+updateTransformerEstimate();
+
+$('#btnTrainTransformer')?.addEventListener('click', async () => {
+  const corpus = $('#corpusInput')?.value?.trim() || state.corpus || '';
+  if (new TextEncoder().encode(corpus).length < 40) return toast('Добавь корпус хотя бы на 40 байт');
+  const config = transformerConfigFromUI();
+  const steps = Math.max(1, Math.min(10000, Number($('#rngSteps')?.value || 300)));
+  const button = $('#btnTrainTransformer'), stop = $('#btnStopTransformer');
+  button.disabled = true; stop.disabled = false;
+  state.transformerTrainingStop = false;
+  setProgress($('#transformerProgress'), 0);
+  setText('transformerStatus', 'Подготовка TensorFlow.js и модели…');
+  try {
+    if (!state.transformer || state.transformer.C !== config.context || state.transformer.D !== config.embedding ||
+        state.transformer.heads !== config.heads || state.transformer.FF !== config.feedForward) {
+      if (state.transformer) state.transformer.dispose();
+      state.transformer = await MiniAITransformer.create(config);
+    }
+    setText('transformerStatus', 'Обучение на этом устройстве…');
+    const result = await state.transformer.train(corpus, steps, async info => {
+      setProgress($('#transformerProgress'), info.progress * 100);
+      setText('transformerStatus', 'Шаг ' + info.step + ' / ' + info.total + ' · loss ' + info.loss.toFixed(4));
+      if (info.step % 100 === 0 || info.step === info.total) {
+        await saveValue('transformerModelV1', state.transformer.serialize());
+      }
+    }, () => state.transformerTrainingStop);
+    await saveValue('transformerModelV1', state.transformer.serialize());
+    state.corpus = corpus; await saveValue('corpus', corpus);
+    const count = state.transformer.parameterCount().toLocaleString('ru-RU');
+    setText('transformerParamCount', count + ' параметров');
+    setText('transformerStatus', (result.stopped ? 'Остановлено' : 'Обучение завершено') + ' · ' + result.steps + ' шагов · loss ' + result.loss.toFixed(4));
+    toast('Transformer сохранён на устройстве');
+  } catch (error) {
+    console.error(error);
+    setText('transformerStatus', 'Ошибка: ' + error.message);
+    toast('Ошибка Transformer: ' + error.message);
+  } finally { button.disabled = false; stop.disabled = true; }
+});
+$('#btnStopTransformer')?.addEventListener('click', () => {
+  state.transformerTrainingStop = true;
+  setText('transformerStatus', 'Останавливаю обучение…');
+});
+$('#btnExportTransformer')?.addEventListener('click', () => {
+  if (!state.transformer) return toast('Сначала обучи или импортируй Transformer');
+  const data = state.transformer.serialize();
+  downloadBlob(new Blob([JSON.stringify(data)], { type: 'application/json' }), 'mini-ai-transformer.json');
+});
+$('#btnImportTransformer')?.addEventListener('click', () => $('#fileImportTransformer')?.click());
+$('#fileImportTransformer')?.addEventListener('change', async event => {
+  const file = event.target.files?.[0]; if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    if (state.transformer) state.transformer.dispose();
+    state.transformer = await MiniAITransformer.fromJSON(data.transformer || data);
+    await saveValue('transformerModelV1', state.transformer.serialize());
+    const count = state.transformer.parameterCount().toLocaleString('ru-RU');
+    setText('transformerParamCount', count + ' параметров');
+    setText('transformerStatus', 'Transformer импортирован и сохранён · ' + count + ' параметров');
+    toast('Transformer импортирован');
+  } catch (error) { setText('transformerStatus', 'Ошибка импорта: ' + error.message); toast('Не удалось импортировать Transformer'); }
+  event.target.value = '';
+});
+
 $('#btnLargerModel')?.addEventListener('click', async () => {
   const values = { rngCtx: 32, rngEmb: 48, rngHid: 256 };
   for (const [id, value] of Object.entries(values)) {
@@ -2145,6 +2265,10 @@ async function generateText(prompt, server = false, customSeed = '') {
   const answer = findCorpusAnswer(prompt);
   if (answer) return answer;
   const seed = customSeed || makeAnswerSeed(prompt);
+  if ($('#chkUseTransformer')?.checked && state.transformer) {
+    const generated = state.transformer.generate(seed, 220, Number($('#rngTemp')?.value || 0.8));
+    return cleanAnswerText(generated.slice(seed.length));
+  }
   if (server && state.syncUrl && state.model) {
     try {
       const res = await fetch(normalizeWorkerUrl(state.syncUrl) + '/api/generate', {
@@ -2795,6 +2919,21 @@ async function initApp() {
     db = await openDB();
     state.corpus = (await dbGet('corpus')) || '';
     state.model = (await dbGet('textModel')) ? MiniTrainer.deserialize(await dbGet('textModel')) : null;
+    const savedTransformer = await dbGet('transformerModelV1');
+    if (savedTransformer && window.MiniAITransformer) {
+      try {
+        state.transformer = await MiniAITransformer.fromJSON(savedTransformer);
+        const count = state.transformer.parameterCount().toLocaleString('ru-RU');
+        setText('transformerStatus', 'Transformer загружен · ' + count + ' параметров');
+        setText('transformerParamCount', count + ' параметров');
+      } catch (error) {
+        console.warn('Не удалось загрузить Transformer:', error);
+        setText('transformerStatus', 'Сохранённая модель не загрузилась: ' + error.message);
+      }
+    } else if (!window.MiniAITransformer) {
+      setText('transformerStatus', 'Модуль Transformer не загружен. Открой размещённую версию сайта.');
+      ['btnTrainTransformer','btnImportTransformer','btnExportTransformer'].forEach(id => { const el = document.getElementById(id); if (el) el.disabled = true; });
+    }
     updateModelParameterCount();
     state.settings = (await dbGet('settings')) || {};
     state.photoAE = (await dbGet('photoModel')) ? ImageAutoencoder.deserialize(await dbGet('photoModel')) : null;
