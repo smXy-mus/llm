@@ -15,4 +15,5 @@ jobs:
         with:
           node-version: 22
       - run: node --check transformer.js
+      - run: npm install --no-save @tensorflow/tfjs@4.22.0
       - run: node --test tests/transformer.test.cjs
