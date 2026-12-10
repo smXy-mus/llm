@@ -2173,7 +2173,7 @@ $('#fileImportTransformer')?.addEventListener('change', async event => {
     state.transformer = await MiniAITransformer.fromJSON(data.transformer || data);
     await saveValue('transformerModelV1', state.transformer.serialize());
     const count = state.transformer.parameterCount().toLocaleString('ru-RU');
-    setText('transformerParamCount', count + ' параметров');
+    $('#transformerParamCount').querySelector('.stat-value').textContent = count + ' параметров';
     setText('transformerStatus', 'Transformer импортирован и сохранён · ' + count + ' параметров');
     toast('Transformer импортирован');
   } catch (error) { setText('transformerStatus', 'Ошибка импорта: ' + error.message); toast('Не удалось импортировать Transformer'); }
@@ -2925,7 +2925,7 @@ async function initApp() {
         state.transformer = await MiniAITransformer.fromJSON(savedTransformer);
         const count = state.transformer.parameterCount().toLocaleString('ru-RU');
         setText('transformerStatus', 'Transformer загружен · ' + count + ' параметров');
-        setText('transformerParamCount', count + ' параметров');
+        $('#transformerParamCount').querySelector('.stat-value').textContent = count + ' параметров';
       } catch (error) {
         console.warn('Не удалось загрузить Transformer:', error);
         setText('transformerStatus', 'Сохранённая модель не загрузилась: ' + error.message);
