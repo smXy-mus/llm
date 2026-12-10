@@ -660,8 +660,22 @@
             </div>
           </div>
           <div class="slider-wrap">
-            <div class="slider-head"><label for="rngTemp">Температура</label><span id="lblTemp">0.8</span></div>
+            <div class="slider-head"><label for="rngTemp">Температура генерации</label><span id="lblTemp">0.8</span></div>
             <input id="rngTemp" type="range" min="0.1" max="2" step="0.1" value="0.8">
+          </div>
+          <div class="row">
+            <div class="slider-wrap">
+              <div class="slider-head"><label for="rngLr">Скорость обучения</label><span id="lblLr">0.025</span></div>
+              <input id="rngLr" type="range" min="0.001" max="0.1" step="0.001" value="0.025">
+            </div>
+            <div class="slider-wrap">
+              <div class="slider-head"><label for="rngBatch">Размер пакета</label><span id="lblBatch">30</span></div>
+              <input id="rngBatch" type="range" min="5" max="100" step="5" value="30">
+            </div>
+          </div>
+          <div class="slider-wrap">
+            <div class="slider-head"><label for="rngPatience">Терпение ранней остановки</label><span id="lblPatience">5</span></div>
+            <input id="rngPatience" type="range" min="1" max="15" step="1" value="5">
           </div>
           <label class="field-label" for="trainMode">Режим обучения</label>
           <select id="trainMode" class="field">
@@ -1089,6 +1103,7 @@ class MiniTrainer {
   serialize() {
     return {
       vocab: this.vocab, C: this.C, E: this.E, H: this.H,
+      learningRate: this.learningRate,
       Emb: Array.from(this.Emb), W1: Array.from(this.W1),
       b1: Array.from(this.b1), W2: Array.from(this.W2), b2: Array.from(this.b2)
     };
@@ -1102,6 +1117,7 @@ class MiniTrainer {
       }
       model[key].set(data[key]);
     }
+    if (Number.isFinite(data.learningRate)) model.learningRate = clamp(data.learningRate, 0.00001, 0.2);
     return model;
   }
 }
@@ -1116,14 +1132,16 @@ async function trainModel(trainer, text, options = {}, callback = () => {}) {
   const chars = Array.from(String(text || ''));
   if (chars.length <= trainer.C) throw new Error('Текст должен быть длиннее контекста модели');
   const steps = clamp(Math.floor(options.steps || 1000), 1, 100000);
+  const batchSize = clamp(Math.floor(options.batchSize || 30), 1, 500);
+  const patience = clamp(Math.floor(options.patience || 5), 1, 50);
   const early = options.early !== false;
   const losses = [];
   let bestWindow = Infinity, staleWindows = 0, completed = 0;
   trainer.training.stop = false;
   state.training = trainer.training;
-  for (let batch = 0; batch < steps; batch += 30) {
+  for (let batch = 0; batch < steps; batch += batchSize) {
     if (state.training.stop) break;
-    const end = Math.min(steps, batch + 30);
+    const end = Math.min(steps, batch + batchSize);
     for (let step = batch; step < end; step++) {
       if (state.training.stop) break;
       const loss = trainer.trainStep(chars);
@@ -1131,14 +1149,14 @@ async function trainModel(trainer, text, options = {}, callback = () => {}) {
       losses.push(loss);
       completed++;
     }
-    const recent = losses.slice(-30);
+    const recent = losses.slice(-batchSize);
     const average = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : NaN;
     if (Number.isFinite(average)) {
       if (average < bestWindow * 0.995) { bestWindow = average; staleWindows = 0; }
       else staleWindows++;
     }
     callback({ progress: completed / steps, step: completed, total: steps, loss: average });
-    if (early && staleWindows >= 5) break;
+    if (early && staleWindows >= patience) break;
     await new Promise(resolve => setTimeout(resolve, 0));
   }
   return { stopped: !!state.training.stop, steps: completed, loss: losses.length ? losses[losses.length - 1] : NaN };
@@ -1189,7 +1207,7 @@ async function trainServerDirect(initialTrainer, text, options, callback = () =>
     const steps = Math.min(batchSize, options.steps - completed);
     const response = await fetch(base + '/api/train', {
       method: 'POST', headers,
-      body: JSON.stringify({ model: trainer.serialize(), text, steps })
+      body: JSON.stringify({ model: trainer.serialize(), text, steps, learningRate: options.lr })
     });
     const data = await readWorkerJson(response, 'Серверное обучение', base + '/api/train');
     if (!data.model) throw new Error('Сервер не вернул обученную модель');
@@ -1213,7 +1231,7 @@ async function trainServerOnly(initialTrainer, text, options, callback = () => {
   const headers = { 'Content-Type': 'application/json', 'X-User-Id': getUid() };
   const startResponse = await fetch(base + '/api/train/start', {
     method: 'POST', headers,
-    body: JSON.stringify({ model: initialTrainer.serialize(), text, steps: options.steps })
+    body: JSON.stringify({ model: initialTrainer.serialize(), text, steps: options.steps, learningRate: options.lr })
   });
   await readWorkerJson(startResponse, 'Запуск фонового обучения', base + '/api/train/start');
   setText('trainStatusText', 'Задача передана Cloudflare. Можно закрыть страницу — обучение продолжится на сервере.');
@@ -1324,7 +1342,8 @@ async function trainHybrid(localTrainer, initialTrainer, text, options, callback
         body: JSON.stringify({
           model: remoteTrainer.serialize(),
           text,
-          steps: count
+          steps: count,
+          learningRate: options.lr
         })
       });
       const responseText = await response.text();
@@ -1886,8 +1905,19 @@ $('#btnTrain')?.addEventListener('click', async () => {
   if (vocab.length < 2) return toast('В корпусе слишком мало разных символов');
   const mode = $('#trainMode')?.value || 'local';
   const background = mode === 'server' && $('#chkBackgroundTrain')?.checked;
-  const opts = { ctx: Number($('#rngCtx').value), emb: Number($('#rngEmb').value), hid: Number($('#rngHid').value), steps: Number($('#rngSteps').value), temp: Number($('#rngTemp').value), early: mode === 'local' && $('#chkEarly').checked };
-  const initialTrainer = new MiniTrainer(vocab, opts.ctx, opts.emb, opts.hid);
+  const opts = {
+    ctx: Number($('#rngCtx').value), emb: Number($('#rngEmb').value),
+    hid: Number($('#rngHid').value), steps: Number($('#rngSteps').value),
+    temp: Number($('#rngTemp').value), lr: Number($('#rngLr').value || 0.025),
+    batchSize: Number($('#rngBatch').value || 30),
+    patience: Number($('#rngPatience').value || 5),
+    early: mode === 'local' && $('#chkEarly').checked
+  };
+  const canContinue = state.model &&
+    state.model.vocab.join('') === vocab &&
+    state.model.C === opts.ctx && state.model.E === opts.emb && state.model.H === opts.hid;
+  const initialTrainer = canContinue ? state.model : new MiniTrainer(vocab, opts.ctx, opts.emb, opts.hid);
+  initialTrainer.learningRate = opts.lr;
   state.model = initialTrainer;
   state.training.stop = false; $('#btnTrain').disabled = true; $('#btnStop').disabled = false;
   setText('trainStatusText', mode === 'server' ? (background ? 'Запуск фонового обучения…' : 'Запуск обычного серверного обучения…') : mode === 'hybrid' ? 'Гибридное обучение запускается…' : 'Локальное обучение…');
@@ -2428,6 +2458,8 @@ async function initApp() {
     for (const [id, value] of Object.entries(state.settings)) { const el = document.getElementById(id); if (el) el.value = value; }
     bindRange('rngCtx', 'lblCtx'); bindRange('rngEmb', 'lblEmb'); bindRange('rngHid', 'lblHid');
     bindRange('rngSteps', 'lblSteps'); bindRange('rngTemp', 'lblTemp');
+    bindRange('rngLr', 'lblLr'); bindRange('rngBatch', 'lblBatch'); bindRange('rngPatience', 'lblPatience');
+    bindRange('rngLr', 'lblLr'); bindRange('rngBatch', 'lblBatch'); bindRange('rngPatience', 'lblPatience');
     bindRange('rngAeHid', 'lblAeHid'); bindRange('rngAeSteps', 'lblAeSteps');
     bindRange('rngHdNoise', 'lblHdNoise'); bindRange('rngHdMix', 'lblHdMix');
     bindRange('rngMixLen', 'lblMixLen'); bindRange('rngMixTemp', 'lblMixTemp'); bindRange('rngMixChordD', 'lblMixChordD'); bindRange('rngMixPpq', 'lblMixPpq');
