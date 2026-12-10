@@ -763,6 +763,7 @@
           </div>
           <label class="check-row"><input id="chkServerChat" type="checkbox"> 🌐 Ответы с сервера</label>
           <label class="check-row"><input id="chkAutoKnowledge" type="checkbox" checked> 🧠 Автопоиск: сначала локальная память, затем интернет</label>
+          <label class="check-row"><input id="chkAutoTrainKnowledge" type="checkbox" checked> ⚙️ Автообучение на новых найденных материалах</label>
           <div id="knowledgeStatus" class="hint" aria-live="polite">Локальная база знаний: загрузка…</div>
           <button id="btnClearKnowledge" class="btn btn-sm btn-ghost">Очистить базу знаний</button>
         </div>
@@ -2152,10 +2153,80 @@ async function saveKnowledge(query, result) {
   const duplicate = items.findIndex(item =>
     item.id === record.id || (item.title.toLowerCase() === record.title.toLowerCase() && item.url === record.url)
   );
+  const isNew = duplicate < 0;
   if (duplicate >= 0) items.splice(duplicate, 1);
   items.unshift(record);
   await dbSet(KNOWLEDGE_KEY, items.slice(0, 300));
   await updateKnowledgeStatus();
+  return { record, isNew };
+}
+function expandModelVocabulary(oldModel, extraText) {
+  const chars = oldModel ? oldModel.vocab.slice() : [];
+  const seen = new Set(chars);
+  for (const ch of Array.from(String(extraText || ''))) {
+    if (!seen.has(ch) && chars.length < 256) { chars.push(ch); seen.add(ch); }
+  }
+  if (!chars.length) return null;
+  if (oldModel && chars.length === oldModel.vocab.length) return oldModel;
+  const next = new MiniTrainer(chars, oldModel?.C || Number($('#rngCtx')?.value || 8),
+    oldModel?.E || Number($('#rngEmb')?.value || 16),
+    oldModel?.H || Number($('#rngHid')?.value || 64));
+  if (oldModel) {
+    next.learningRate = oldModel.learningRate;
+    next.W1.set(oldModel.W1); next.b1.set(oldModel.b1);
+    for (let i = 0; i < oldModel.vocab.length; i++) {
+      const target = next.index.get(oldModel.vocab[i]);
+      if (target === undefined) continue;
+      for (let e = 0; e < oldModel.E; e++) next.Emb[target * next.E + e] = oldModel.Emb[i * oldModel.E + e];
+      for (let v = 0; v < oldModel.H; v++) next.W2[target * next.H + v] = oldModel.W2[i * oldModel.H + v];
+      next.b2[target] = oldModel.b2[i];
+    }
+  }
+  return next;
+}
+async function autoTrainKnowledge(query, item) {
+  if (!$('#chkAutoTrainKnowledge')?.checked || state.autoKnowledgeTraining) return;
+  const sample = ('Q: ' + query + '\nA: ' + item.title + '\n' + item.text).slice(0, 1800);
+  const merged = (state.corpus ? state.corpus + '\n\n' : '') + sample;
+  const trainer = expandModelVocabulary(state.model, sample);
+  if (!trainer || Array.from(sample).filter(ch => !trainer.index.has(ch)).length > sample.length * 0.2) {
+    const status = $('#knowledgeStatus');
+    if (status) status.textContent = 'Материал сохранён, но автообучение пропущено: слишком много новых символов для словаря модели.';
+    return;
+  }
+  state.autoKnowledgeTraining = true;
+  const trainButton = $('#btnTrain');
+  const wasDisabled = !!trainButton?.disabled;
+  if (trainButton) trainButton.disabled = true;
+  try {
+    state.corpus = merged.slice(-250000);
+    if ($('#corpusInput')) $('#corpusInput').value = state.corpus;
+    await saveValue('corpus', state.corpus);
+    state.model = trainer;
+    const lr = Number($('#rngLr')?.value || trainer.learningRate || 0.025);
+    trainer.learningRate = lr;
+    const steps = 80;
+    const status = $('#knowledgeStatus');
+    if (status) status.textContent = 'Автообучение на найденном материале: 0%…';
+    const result = await trainModel(trainer, sample, {
+      steps, batchSize: Number($('#rngBatch')?.value || 30),
+      patience: Number($('#rngPatience')?.value || 5), early: false
+    }, info => {
+      if (status) status.textContent = 'Автообучение на найденном материале: ' +
+        Math.round(info.progress * 100) + '% · loss ' + (Number.isFinite(info.loss) ? info.loss.toFixed(4) : '—');
+    });
+    await saveValue('textModel', trainer.serialize());
+    const statusText = $('#knowledgeStatus');
+    if (statusText) statusText.textContent = 'Локальная память: материал сохранён. Модель дополнительно обучена (' +
+      result.steps + ' шагов). Всего материалов: ' + (await getKnowledge()).length + '.';
+  } catch (error) {
+    console.warn('Автообучение на материале не завершилось:', error);
+    const status = $('#knowledgeStatus');
+    if (status) status.textContent = 'Материал сохранён в памяти, но автообучение завершилось с ошибкой: ' + error.message;
+  } finally {
+    state.autoKnowledgeTraining = false;
+    if (trainButton) trainButton.disabled = wasDisabled;
+  }
 }
 function formatKnowledgeAnswer(item, fromInternet) {
   const prefix = fromInternet ? 'Нашла в интернете и сохранила в локальную память.' : 'Нашла в локальной памяти.';
@@ -2177,7 +2248,8 @@ async function answerWithKnowledge(query) {
   if (local) return formatKnowledgeAnswer(local, false);
   const online = await searchInternetKnowledge(query);
   if (!online) return '';
-  await saveKnowledge(query, online);
+  const saved = await saveKnowledge(query, online);
+  if (saved?.isNew) await autoTrainKnowledge(query, online);
   return formatKnowledgeAnswer(online, true);
 }
 async function sendChat() {
