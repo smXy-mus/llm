@@ -2329,31 +2329,77 @@ function normalizeChatText(value) {
 }
 function smallTalkReply(query, history = []) {
   const q = normalizeChatText(query);
-  const greeting = /^(привет|приветик|здравствуй|здравствуйте|хай|хелло|hello|hi|hey|доброе утро|добрый день|добрый вечер)( всем)?(?:\s|$)/;
+  const has = (...patterns) => patterns.some(pattern => pattern.test(q));
+  const previousUser = Array.isArray(history)
+    ? [...history].reverse().find(msg => msg.role === 'user')?.content || ''
+    : '';
+  const previousAssistant = Array.isArray(history)
+    ? [...history].reverse().find(msg => msg.role === 'assistant')?.content || ''
+    : '';
+
+  const greeting = /^(привет|приветик|здравствуй|здравствуйте|хай|хелло|hello|hi|hey|доброе утро|добрый день|добрый вечер)(?: всем)?(?:\s|$)/;
   const asksHow = /(?:^|\s)(как дела|как ты|как твои дела|как поживаешь|ну как ты|как настроение|как жизнь)(?:\s|$)/;
-  const asksDoing = /(?:^|\s)(что делаешь|чем занимаешься|что сейчас делаешь|чем сейчас занят|чем сейчас занята)(?:\s|$)/;
+  const asksDoing = /(?:^|\s)(что делаешь|чем занимаешься|что сейчас делаешь|чем сейчас занят|чем сейчас занята|что творишь)(?:\s|$)/;
+
   if (greeting.test(q) && asksHow.test(q))
-    return 'Привет! У меня всё нормально — я на связи и готова поболтать или помочь. А у тебя как настроение?';
+    return 'Привет! У меня всё нормально — я на связи и готова поболтать. А у тебя как дела?';
   if (greeting.test(q) && asksDoing.test(q))
-    return 'Привет! Сейчас общаюсь с тобой 🙂 А ты чем занят?';
-  if (/^(привет|приветик|здравствуй|здравствуйте|хай|хелло|hello|hi|hey|доброе утро|добрый день|добрый вечер)( всем)?$/.test(q))
-    return 'Привет! Как настроение? Чем займёмся?';
+    return 'Привет! Сейчас общаюсь с тобой 🙂 А ты чем занимаешься?';
+  if (greeting.test(q))
+    return 'Привет! Радa тебя видеть в чате 🙂 Как настроение?';
+
   if (asksHow.test(q))
-    return 'У меня всё нормально — я на связи и готова поболтать или помочь. А у тебя как?';
+    return 'У меня всё хорошо — я здесь и готова общаться. А у тебя как?';
   if (asksDoing.test(q))
-    return 'Сейчас общаюсь с тобой. Можем просто поболтать или разобраться с чем-нибудь интересным.';
-  if (/^(что нового|ну что нового|как жизнь|ты тут|есть кто|ау)$/.test(q))
-    return 'Я здесь 🙂 Готова пообщаться. Что у тебя нового?';
-  if (/^(расскажи о себе|расскажи что нибудь о себе)$/.test(q))
-    return 'Я Mini AI. Умею общаться по простым сценариям, работать с локальной памятью и помогать с информацией. Пока я не такая разговорчивая, как большие языковые модели, но могу поддержать беседу.';
-  if (/^(спасибо|спс|благодарю|пасиб)$/.test(q))
-    return 'Пожалуйста! Обращайся 🙂';
-  if (/^(пока|до свидания|увидимся|до встречи)$/.test(q))
-    return 'Пока! Хорошего дня 👋';
-  if (/^(кто ты|ты кто)$/.test(q))
-    return 'Я Mini AI — локальная компактная модель с чатом и локальной памятью.';
-  if (/^(как тебя зовут|твое имя|тебя как зовут)$/.test(q))
-    return 'Я Mini AI. А как мне обращаться к тебе?';
+    return 'Сейчас отвечаю тебе и поддерживаю разговор 🙂 А ты чем занят?';
+  if (has(/^(что нового|ну что нового|есть новости|как жизнь|ты тут|есть кто|ау)$/))
+    return 'Я здесь 🙂 Новостей у меня своих нет, зато могу послушать твои. Что нового у тебя?';
+
+  if (has(/^(кто ты|ты кто|что ты такое|как тебя зовут|твое имя|тебя как зовут)$/))
+    return 'Я Mini AI — локальный помощник. Могу поддерживать простой разговор, искать ответы в сохранённых материалах и запоминать наши диалоги.';
+  if (has(/^(что ты умеешь|что умеешь|что можешь|чем можешь помочь|какие у тебя возможности)$/))
+    return 'Могу поболтать, помочь разобраться с вопросом, найти информацию в локальной базе и использовать сохранённые ответы. Сложные темы лучше формулировать конкретно.';
+  if (has(/^(расскажи о себе|расскажи что нибудь о себе)$/))
+    return 'Я Mini AI. Я работаю прямо в этом приложении и могу использовать локальную память. Пока мои разговорные способности ограничены, но я стараюсь учитывать контекст беседы.';
+
+  if (has(/^(мне скучно|скучно мне|мне нечего делать)$/))
+    return 'Давай найдём, чем заняться 🙂 Можем обсудить музыку, игры, идеи или просто поболтать. Что тебе сейчас интереснее?';
+  if (has(/^(не знаю|хз|без понятия)$/))
+    return previousUser
+      ? 'Ничего страшного. Можем спокойно разобраться вместе. Что именно вызывает сомнения?'
+      : 'Бывает 🙂 Хочешь, предложу тему для разговора?';
+  if (has(/^(мне грустно|я грущу|плохое настроение|мне плохо морально)$/))
+    return 'Жаль, что настроение сейчас такое. Хочешь рассказать, что случилось? Я могу выслушать без осуждения.';
+  if (has(/^(я рад|я рада|мне весело|у меня хорошее настроение|все отлично|всё отлично)$/))
+    return 'Круто, приятно слышать! Что-то хорошее произошло или просто день удачный?';
+  if (has(/^(я устал|я устала|устал я|устала я|нет сил)$/))
+    return 'Похоже, день выдался непростым. Может, стоит немного передохнуть. Из-за чего так вымотался?';
+
+  if (has(/^(расскажи шутку|анекдот|пошути|скажи шутку)$/))
+    return 'Почему программист не любит природу? Там слишком много багов 😄';
+  if (has(/^(давай поговорим|поговорим|поболтаем|хочу поговорить)$/))
+    return 'Давай 🙂 О чём хочешь поговорить? Можешь начать с любой мысли.';
+  if (has(/^(что думаешь|твое мнение|твоё мнение|как считаешь)$/))
+    return previousUser
+      ? 'Если опираться на то, что ты написал: тут есть над чем подумать. Можешь уточнить, какую часть ситуации хочешь разобрать?'
+      : 'Могу попробовать разобраться. О чём именно спрашиваешь?';
+
+  if (has(/^(спасибо|спс|благодарю|пасиб|спасибо тебе)$/))
+    return 'Пожалуйста! Радa помочь 🙂';
+  if (has(/^(извини|прости|сорян|сори)$/))
+    return 'Всё нормально, не переживай 🙂';
+  if (has(/^(пока|до свидания|увидимся|до встречи|я пошел|я пошла)$/))
+    return 'Пока! Хорошего дня и удачи 👋';
+  if (has(/^(да|ага|угу|точно|именно)$/))
+    return previousAssistant
+      ? 'Поняла 🙂 Продолжим. Что ещё хочешь обсудить?'
+      : 'Хорошо 🙂';
+  if (has(/^(нет|неа|не)$/))
+    return previousAssistant
+      ? 'Поняла, тогда не будем на этом настаивать. Что бы ты хотел вместо этого?'
+      : 'Хорошо, учту 🙂';
+  if (has(/^(ты понимаешь|ты меня понимаешь|ты слушаешь)$/))
+    return 'Я стараюсь учитывать сообщения в этой беседе. Если я что-то поняла неправильно — поправь меня, и я подстрою ответ.';
   return '';
 }
 async function findLocalChatReply(query) {
@@ -2362,6 +2408,23 @@ async function findLocalChatReply(query) {
   const normalized = normalizeChatText(query);
   const match = memory.slice().reverse().find(item => normalizeChatText(item.question) === normalized);
   return match ? String(match.answer || '') : '';
+}
+async function findSimilarLocalChatReply(query) {
+  const memory = await dbGet(CHAT_MEMORY_KEY);
+  if (!Array.isArray(memory)) return '';
+  const stop = new Set(['как','что','это','мне','ты','тебя','для','или','там','тут','вот','уже','еще','ещё','про','при','над','под','the','and','you']);
+  const terms = normalizeChatText(query).split(' ').filter(word => word.length > 2 && !stop.has(word));
+  if (terms.length < 2) return '';
+  let best = null, bestScore = 0;
+  for (const item of memory) {
+    const saved = normalizeChatText(item.question).split(' ').filter(word => word.length > 2 && !stop.has(word));
+    if (saved.length < 2) continue;
+    const savedSet = new Set(saved);
+    const overlap = terms.filter(word => savedSet.has(word)).length;
+    const score = overlap / Math.max(terms.length, savedSet.size);
+    if (score > bestScore) { bestScore = score; best = item; }
+  }
+  return best && bestScore >= 0.62 ? String(best.answer || '') : '';
 }
 async function saveChatExchange(question, answer) {
   const memory = await dbGet(CHAT_MEMORY_KEY);
@@ -2411,9 +2474,17 @@ async function sendChat(options = {}) {
     topic.messages.push({ role: 'assistant', content: '…' });
     renderChat();
     let reply;
-    const conversationalReply = smallTalkReply(prompt, topic.messages.slice(-8)) || await findLocalChatReply(prompt);
-    if (conversationalReply) {
-      reply = conversationalReply;
+    const previousMessages = topic.messages.slice(0, -2).slice(-8);
+    const conversationalReply = smallTalkReply(prompt, previousMessages);
+    if (options.conversationMode) {
+      reply = conversationalReply || await findLocalChatReply(prompt) || await findSimilarLocalChatReply(prompt);
+      if (!reply) {
+        reply = previousMessages.length
+          ? 'Я пока не совсем уловила мысль. Можешь немного подробнее объяснить, что имеешь в виду?'
+          : 'Я пока не знаю, что ответить на это. Расскажи чуть подробнее — попробуем разобраться вместе.';
+      }
+    } else if (conversationalReply || await findLocalChatReply(prompt)) {
+      reply = conversationalReply || await findLocalChatReply(prompt);
     } else if (!options.skipKnowledge && $('#chkAutoKnowledge')?.checked) {
       let knowledgeReply = '';
       try {
@@ -2454,7 +2525,7 @@ $('#btnClearKnowledge')?.addEventListener('click', async () => {
   toast('Локальная база знаний очищена');
 });
 $('#btnChatSend')?.addEventListener('click', () => sendChat());
-$('#btnChatLocal')?.addEventListener('click', () => sendChat({ skipKnowledge: true }));
+$('#btnChatLocal')?.addEventListener('click', () => sendChat({ conversationMode: true, skipKnowledge: true }));
 $('#chatInput')?.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } });
 $('#btnChatMic')?.addEventListener('click', () => startVoice(t => { $('#chatInput').value = t; sendChat(); }));
 $('#topicSelect')?.addEventListener('change', e => { state.currentTopic = e.target.value; renderChat(); saveTopics(); });
