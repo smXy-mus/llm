@@ -683,8 +683,8 @@
             <option value="local">Локально — только это устройство</option>
             <option value="hybrid">Гибридно — устройство + Cloudflare</option>
           </select>
-          <label class="check-row"><input id="chkBackgroundTrain" type="checkbox" checked> Фоновое обучение (продолжится после закрытия страницы)</label>
-          <p id="trainModeHint" class="hint">Фоновый режим: Worker обучает модель небольшими пакетами через Cron. Обычный режим: устройство последовательно отправляет небольшие пакеты на сервер, пока страница открыта.</p>
+          <label class="check-row"><input id="chkBackgroundTrain" type="checkbox"> Фоновое обучение (продолжится после закрытия страницы)</label>
+          <p id="trainModeHint" class="hint">Рекомендуется обычный серверный режим: он обучает пакетами и заметно быстрее. Фоновый режим через Cron продолжает работу после закрытия страницы, но на бесплатном Cloudflare может продвигаться очень медленно — несколько шагов за минуту.</p>
           <label class="check-row"><input id="chkEarly" type="checkbox" checked> Ранняя остановка при отсутствии улучшения (только локальный режим)</label>
           <div class="progress"><span id="trainProg"></span></div>
           <div class="row wrap" style="margin-top:12px">
@@ -2186,6 +2186,12 @@ function expandModelVocabulary(oldModel, extraText) {
 }
 async function autoTrainKnowledge(query, item) {
   if (!$('#chkAutoTrainKnowledge')?.checked || state.autoKnowledgeTraining) return;
+  const trainButton = $('#btnTrain');
+  if (trainButton?.disabled) {
+    const status = $('#knowledgeStatus');
+    if (status) status.textContent = 'Материал сохранён. Автообучение пропущено, потому что уже идёт другое обучение.';
+    return;
+  }
   const sample = ('Q: ' + query + '\nA: ' + item.title + '\n' + item.text).slice(0, 1800);
   const merged = (state.corpus ? state.corpus + '\n\n' : '') + sample;
   const trainer = expandModelVocabulary(state.model, sample);
@@ -2195,7 +2201,6 @@ async function autoTrainKnowledge(query, item) {
     return;
   }
   state.autoKnowledgeTraining = true;
-  const trainButton = $('#btnTrain');
   const wasDisabled = !!trainButton?.disabled;
   if (trainButton) trainButton.disabled = true;
   try {
