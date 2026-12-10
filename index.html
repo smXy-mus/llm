@@ -2146,7 +2146,7 @@ $('#btnTrainTransformer')?.addEventListener('click', async () => {
     await saveValue('transformerModelV1', state.transformer.serialize());
     state.corpus = corpus; await saveValue('corpus', corpus);
     const count = state.transformer.parameterCount().toLocaleString('ru-RU');
-    setText('transformerParamCount', count + ' параметров');
+    $('#transformerParamCount').querySelector('.stat-value').textContent = count + ' параметров';
     setText('transformerStatus', (result.stopped ? 'Остановлено' : 'Обучение завершено') + ' · ' + result.steps + ' шагов · loss ' + result.loss.toFixed(4));
     toast('Transformer сохранён на устройстве');
   } catch (error) {
