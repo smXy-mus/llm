@@ -25,3 +25,20 @@ test('clamps context and embedding to safe bounds', () => {
   assert.equal(model.D, 128);
   assert.equal(model.FF, 512);
 });
+
+test('tiny Transformer performs a finite training step and round-trips weights', async () => {
+  try {
+    global.tf = require('@tensorflow/tfjs');
+  } catch {
+    return; // Local lightweight test runs may omit the optional runtime dependency.
+  }
+  const model = await Transformer.create({ context: 4, embedding: 8, heads: 2, feedForward: 16 });
+  const loss = model.trainStep('hello world hello world hello world');
+  assert.ok(Number.isFinite(loss));
+  const saved = model.serialize();
+  const restored = await Transformer.fromJSON(saved);
+  assert.equal(restored.parameterCount(), model.parameterCount());
+  assert.ok(restored.generate('hi', 3).startsWith('hi'));
+  model.dispose();
+  restored.dispose();
+});
