@@ -52,7 +52,8 @@
       if (this.vars.length) return this;
       const tf = this.tf = await loadTensorFlow();
       const init = (name, shape, scale) => {
-        const value = tf.variable(tf.randomNormal(shape, 0, scale || 0.02), true, 'mai_' + name + '_' + Math.random().toString(36).slice(2));
+        const initial = scale === 'ones' ? tf.ones(shape) : scale === 'zeros' ? tf.zeros(shape) : tf.randomNormal(shape, 0, scale || 0.02);
+        const value = tf.variable(initial, true, 'mai_' + name + '_' + Math.random().toString(36).slice(2));
         this.weights[name] = value;
         this.vars.push(value);
         return value;
@@ -62,10 +63,10 @@
       init('positionEmb', [this.C, d], 0.02);
       init('wq', [d, d], 1 / Math.sqrt(d)); init('wk', [d, d], 1 / Math.sqrt(d));
       init('wv', [d, d], 1 / Math.sqrt(d)); init('wo', [d, d], 1 / Math.sqrt(d));
-      init('ln1g', [d], 1); init('ln1b', [d], 0);
-      init('w1', [d, this.FF], 1 / Math.sqrt(d)); init('b1', [this.FF], 0);
-      init('w2', [this.FF, d], 1 / Math.sqrt(this.FF)); init('b2', [d], 0);
-      init('ln2g', [d], 1); init('ln2b', [d], 0);
+      init('ln1g', [d], 'ones'); init('ln1b', [d], 'zeros');
+      init('w1', [d, this.FF], 1 / Math.sqrt(d)); init('b1', [this.FF], 'zeros');
+      init('w2', [this.FF, d], 1 / Math.sqrt(this.FF)); init('b2', [d], 'zeros');
+      init('ln2g', [d], 'ones'); init('ln2b', [d], 'zeros');
       this.optimizer = tf.train.adam(0.001);
       return this;
     }
@@ -87,7 +88,7 @@
       let scores = tf.matMul(q, k, false, true).div(Math.sqrt(depth));
       const mask = [];
       for (let row = 0; row < t; row++) for (let col = 0; col < t; col++) mask.push(col <= row ? 1 : 0);
-      const causal = tf.tensor4d(mask, [1, 1, t, t], 'float32').cast('bool');
+      const causal = tf.tensor4d(mask, [1, 1, t, t], 'float32').cast('bool').tile([1, this.heads, 1, 1]);
       scores = tf.where(causal, scores, tf.fill(scores.shape, -1e9));
       const attention = tf.softmax(scores, -1);
       const attended = tf.matMul(attention, v).transpose([0, 2, 1, 3]).reshape([1, t, d]);
