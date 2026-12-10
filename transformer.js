@@ -13,7 +13,7 @@
       tfPromise = new Promise((resolve, reject) => {
         const existing = document.querySelector('script[data-mini-ai-tfjs]');
         const script = existing || document.createElement('script');
-        const fail = () => reject(new Error('Не удалось загрузить TensorFlow.js. Проверь интернет-соединение и повтори попытку.'));
+        const fail = () => { script.remove(); reject(new Error('Не удалось загрузить TensorFlow.js. Проверь интернет-соединение и повтори попытку.')); };
         script.src = TFJS_URL;
         script.async = true;
         script.dataset.miniAiTfjs = '1';
@@ -21,7 +21,7 @@
         script.onerror = fail;
         if (!existing) document.head.appendChild(script);
       }).then(async tf => {
-        try { await tf.setBackend('webgl'); } catch (_) { await tf.setBackend('cpu'); }
+        try { const webglReady = await tf.setBackend('webgl'); if (!webglReady) await tf.setBackend('cpu'); } catch (_) { await tf.setBackend('cpu'); }
         await tf.ready();
         return tf;
       }).catch(error => { tfPromise = null; throw error; });
